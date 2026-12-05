@@ -292,9 +292,9 @@ impl PetitApp {
         // Config file bar
         ui.horizontal(|ui| {
             ui.label("配置檔：");
-            ui.add(
+            ui.add_sized(
+                [260.0, 22.0],
                 egui::TextEdit::singleline(&mut self.config_path_text)
-                    .desired_width(240.0)
                     .hint_text("config.toml"),
             );
             if ui.button("載入").clicked() {
@@ -387,15 +387,15 @@ impl PetitApp {
                                 Color32::from_gray(80)
                             };
                             ui.horizontal(|ui| {
+                                ui.set_min_width(195.0);
                                 ui.label(RichText::new("●").color(indicator_color));
                                 ui.label(label);
                             });
 
                             let mut val = self.raw.buttons.get(key).cloned().unwrap_or_default();
-                            let resp = ui.add(
-                                egui::TextEdit::singleline(&mut val)
-                                    .desired_width(210.0)
-                                    .hint_text("未綁定"),
+                            let resp = ui.add_sized(
+                                [240.0, 24.0],
+                                egui::TextEdit::singleline(&mut val).hint_text("未綁定"),
                             );
                             if resp.changed() {
                                 if val.trim().is_empty() {
@@ -854,10 +854,9 @@ fn render_direction_input(ui: &mut egui::Ui, label: &str, slot: &mut Option<Stri
     ui.label(label);
     let mut text = slot.clone().unwrap_or_default();
     if ui
-        .add(
-            egui::TextEdit::singleline(&mut text)
-                .desired_width(140.0)
-                .hint_text("未綁定"),
+        .add_sized(
+            [170.0, 24.0],
+            egui::TextEdit::singleline(&mut text).hint_text("未綁定"),
         )
         .changed()
     {
