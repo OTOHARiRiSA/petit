@@ -57,6 +57,15 @@ struct CaptureState {
     was_engine_enabled: bool,
 }
 
+#[derive(Default)]
+struct TourTargets {
+    builtin_profiles: Option<egui::Rect>,
+    first_binding: Option<egui::Rect>,
+    save_apply: Option<egui::Rect>,
+    fast_switch_enable: Option<egui::Rect>,
+    toggle_mapping: Option<egui::Rect>,
+}
+
 fn quick_actions(t: &'static Strings) -> [(&'static str, &'static str); 19] {
     [
         (t.qa_mouse_left, "mouse:left"),
@@ -174,6 +183,7 @@ pub fn run_gui(cli_keymap_path: Option<PathBuf>, debug: bool) -> Result<(), Stri
                 applied_theme: initial_theme,
                 applied_scale: initial_scale,
                 onboarding_step: initial_onboarding,
+                tour_targets: TourTargets::default(),
             }))
         }),
     )
@@ -269,6 +279,7 @@ struct PetitApp {
     applied_theme: ThemePreference,
     applied_scale: f32,
     onboarding_step: Option<usize>,
+    tour_targets: TourTargets,
 }
 
 impl PetitApp {
@@ -630,7 +641,9 @@ impl PetitApp {
                 } else {
                     t.btn_start
                 };
-                if ui.button(RichText::new(toggle_label).strong()).clicked() {
+                let toggle_resp = ui.button(RichText::new(toggle_label).strong());
+                self.tour_targets.toggle_mapping = Some(toggle_resp.rect);
+                if toggle_resp.clicked() {
                     self.finish_capture(None);
                     self.engine.set_enabled(!status.enabled);
                 }
@@ -652,13 +665,15 @@ impl PetitApp {
             if ui.button(t.btn_apply).clicked() {
                 self.apply_config(false);
             }
-            if ui.button(RichText::new(t.btn_save_apply).strong()).clicked() {
+            let save_resp = ui.button(RichText::new(t.btn_save_apply).strong());
+            self.tour_targets.save_apply = Some(save_resp.rect);
+            if save_resp.clicked() {
                 self.apply_config(true);
             }
             if ui.button(t.btn_reset_default).clicked() {
                 self.reset_default();
             }
-            ui.menu_button(t.menu_builtin_profiles, |ui| {
+            let prof_menu_resp = ui.menu_button(t.menu_builtin_profiles, |ui| {
                 if ui.button(t.profile_desktop_label).clicked() {
                     self.finish_capture(None);
                     self.raw = RawConfig::desktop_preset();
@@ -680,6 +695,7 @@ impl PetitApp {
                     ui.close();
                 }
             });
+            self.tour_targets.builtin_profiles = Some(prof_menu_resp.response.rect);
             if self.is_dirty() {
                 let unsaved_color = if dark {
                     Color32::from_rgb(245, 190, 90)
@@ -826,11 +842,13 @@ impl PetitApp {
                                     let btn = egui::Button::new(display_text)
                                         .fill(ui.visuals().extreme_bg_color)
                                         .stroke(ui.visuals().widgets.inactive.bg_stroke);
-                                    if ui
+                                    let slot_resp = ui
                                         .add_sized([240.0, 24.0], btn)
-                                        .on_hover_text(t.click_to_bind_tooltip)
-                                        .clicked()
-                                    {
+                                        .on_hover_text(t.click_to_bind_tooltip);
+                                    if key == "South" {
+                                        self.tour_targets.first_binding = Some(slot_resp.rect);
+                                    }
+                                    if slot_resp.clicked() {
                                         self.start_capture(target.clone(), status.enabled);
                                     }
                                 }
@@ -1128,10 +1146,11 @@ impl PetitApp {
                     .corner_radius(CornerRadius::same(6))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.checkbox(
+                        let fs_cb_resp = ui.checkbox(
                             &mut self.app_config.auto_switch_enabled,
                             RichText::new(t.fs_enable).strong(),
                         );
+                        self.tour_targets.fast_switch_enable = Some(fs_cb_resp.rect);
                         ui.add_space(6.0);
 
                         ui.horizontal_wrapped(|ui| {
@@ -1609,8 +1628,8 @@ impl PetitApp {
             });
     }
 
-    fn render_onboarding_modal(&mut self, ctx: &egui::Context, status: &EngineStatus) {
-        const TOTAL_STEPS: usize = 4;
+    fn render_onboarding_overlay(&mut self, ctx: &egui::Context) {
+        const TOTAL_STEPS: usize = 5;
         let Some(step) = self.onboarding_step else {
             return;
         };
@@ -1621,62 +1640,170 @@ impl PetitApp {
             return;
         }
 
-        // Subtle dimmed backdrop behind the modal
-        let screen_rect = ctx.content_rect();
-        egui::Area::new(egui::Id::unique("onboarding_backdrop"))
+        let target_rect = match step {
+            0 => self.tour_targets.builtin_profiles,
+            1 => self.tour_targets.first_binding,
+            2 => self.tour_targets.save_apply,
+            3 => self.tour_targets.fast_switch_enable,
+            _ => self.tour_targets.toggle_mapping,
+        };
+
+        let screen = ctx.content_rect();
+        let spot = target_rect
+            .map(|r| r.expand(6.0).intersect(screen))
+            .unwrap_or_else(|| egui::Rect::from_center_size(screen.center(), Vec2::splat(80.0)));
+
+        let dark = ctx.global_style().visuals.dark_mode;
+        let accent = if dark {
+            Color32::from_rgb(95, 195, 255)
+        } else {
+            Color32::from_rgb(25, 120, 220)
+        };
+        let glow = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 85);
+        let dim = Color32::from_rgba_unmultiplied(0, 0, 0, 165);
+
+        // 1. Spotlight cutout (4 dimmed rectangles around the real highlighted widget)
+        egui::Area::new(egui::Id::unique("onboarding_spotlight"))
             .order(egui::Order::Middle)
-            .fixed_pos(screen_rect.min)
+            .fixed_pos(screen.min)
             .show(ctx, |ui| {
-                let (rect, _) = ui.allocate_exact_size(screen_rect.size(), Sense::click());
-                ui.painter().rect_filled(
-                    rect,
-                    CornerRadius::ZERO,
-                    Color32::from_rgba_unmultiplied(0, 0, 0, 145),
+                let (_, _) = ui.allocate_exact_size(screen.size(), Sense::click());
+                let painter = ui.painter();
+
+                // Top
+                if spot.min.y > screen.min.y {
+                    painter.rect_filled(
+                        egui::Rect::from_min_max(screen.min, Pos2::new(screen.max.x, spot.min.y)),
+                        CornerRadius::ZERO,
+                        dim,
+                    );
+                }
+                // Bottom
+                if spot.max.y < screen.max.y {
+                    painter.rect_filled(
+                        egui::Rect::from_min_max(Pos2::new(screen.min.x, spot.max.y), screen.max),
+                        CornerRadius::ZERO,
+                        dim,
+                    );
+                }
+                // Left
+                if spot.min.x > screen.min.x {
+                    painter.rect_filled(
+                        egui::Rect::from_min_max(
+                            Pos2::new(screen.min.x, spot.min.y),
+                            Pos2::new(spot.min.x, spot.max.y),
+                        ),
+                        CornerRadius::ZERO,
+                        dim,
+                    );
+                }
+                // Right
+                if spot.max.x < screen.max.x {
+                    painter.rect_filled(
+                        egui::Rect::from_min_max(
+                            Pos2::new(spot.max.x, spot.min.y),
+                            Pos2::new(screen.max.x, spot.max.y),
+                        ),
+                        CornerRadius::ZERO,
+                        dim,
+                    );
+                }
+
+                // Glowing spotlight border around target widget
+                painter.rect_stroke(
+                    spot.expand(2.0),
+                    CornerRadius::same(8),
+                    Stroke::new(4.5, glow),
+                    egui::StrokeKind::Outside,
+                );
+                painter.rect_stroke(
+                    spot,
+                    CornerRadius::same(6),
+                    Stroke::new(2.0, accent),
+                    egui::StrokeKind::Outside,
                 );
             });
 
+        // 2. Compute floating Callout (Coach Mark) placement near spotlight
+        let card_w = 370.0_f32.min((screen.width() - 32.0).max(260.0));
+        let est_card_h = if step == 0 { 195.0 } else { 155.0 };
+        let arrow_gap = 34.0;
+        let place_below = (screen.max.y - spot.max.y) >= (est_card_h + arrow_gap + 14.0);
+
+        let card_x = (spot.center().x - card_w * 0.5)
+            .clamp(screen.min.x + 16.0, (screen.max.x - card_w - 16.0).max(screen.min.x + 16.0));
+        let card_y = if place_below {
+            spot.max.y + arrow_gap
+        } else {
+            (spot.min.y - arrow_gap - est_card_h).max(screen.min.y + 16.0)
+        };
+
         let loc = self.locale();
         let t = loc.text();
-        let dark = ctx.global_style().visuals.dark_mode;
+        let (title, body) = match step {
+            0 => (t.ob_step1_title, t.ob_step1_body),
+            1 => (t.ob_step2_title, t.ob_step2_body),
+            2 => (t.ob_step3_title, t.ob_step3_body),
+            3 => (t.ob_step4_title, t.ob_step4_body),
+            _ => (t.ob_step5_title, t.ob_step5_body),
+        };
+
         let mut next_step = Some(step);
         let mut finish_now = false;
         let mut save_prefs = false;
-        let mut update_switch = false;
 
-        egui::Window::new(t.ob_window_title)
-            .id(egui::Id::unique("petit_onboarding_modal"))
+        // 3. Render Callout Card (Coach Mark)
+        let callout_resp = egui::Area::new(egui::Id::unique("onboarding_callout"))
             .order(egui::Order::Foreground)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .fixed_size(Vec2::new(540.0, 340.0))
+            .fixed_pos(Pos2::new(card_x, card_y))
             .show(ctx, |ui| {
-                ui.add_space(4.0);
+                let card_bg = if dark {
+                    Color32::from_rgb(30, 34, 42)
+                } else {
+                    Color32::from_rgb(250, 251, 255)
+                };
+                egui::Frame::NONE
+                    .fill(card_bg)
+                    .stroke(Stroke::new(1.5, accent))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(14.0)
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 4],
+                        blur: 14,
+                        spread: 2,
+                        color: Color32::from_rgba_unmultiplied(0, 0, 0, 120),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(card_w - 28.0);
 
-                // Step content area
-                let content_height = 255.0;
-                ui.allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), content_height),
-                    egui::Layout::top_down(egui::Align::LEFT),
-                    |ui| match step {
-                        0 => {
-                            let brand_color = if dark {
-                                Color32::from_rgb(130, 195, 255)
-                            } else {
-                                Color32::from_rgb(30, 100, 190)
-                            };
+                        // Header: Title + step counter
+                        ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new(t.ob_step1_title)
-                                    .size(20.0)
+                                RichText::new(title)
+                                    .size(15.5)
                                     .strong()
-                                    .color(brand_color),
+                                    .color(accent),
                             );
-                            ui.add_space(8.0);
-                            ui.label(t.ob_step1_body);
-                            ui.add_space(12.0);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(format!("{}/{TOTAL_STEPS}", step + 1))
+                                            .small()
+                                            .monospace()
+                                            .weak(),
+                                    );
+                                },
+                            );
+                        });
 
-                            ui.horizontal(|ui| {
-                                ui.label(t.pref_language);
+                        ui.add_space(6.0);
+                        ui.label(body);
+
+                        // Step 0 quick language switcher inside the coach mark
+                        if step == 0 {
+                            ui.add_space(8.0);
+                            ui.horizontal_wrapped(|ui| {
                                 for l in Locale::ALL {
                                     if ui
                                         .selectable_value(
@@ -1690,161 +1817,71 @@ impl PetitApp {
                                     }
                                 }
                             });
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                ui.label(t.pref_theme);
-                                if ui
-                                    .selectable_value(
-                                        &mut self.app_config.theme,
-                                        ThemePreference::Dark,
-                                        t.theme_dark,
-                                    )
-                                    .changed()
-                                {
-                                    save_prefs = true;
-                                }
-                                if ui
-                                    .selectable_value(
-                                        &mut self.app_config.theme,
-                                        ThemePreference::Light,
-                                        t.theme_light,
-                                    )
-                                    .changed()
-                                {
-                                    save_prefs = true;
-                                }
-                            });
-
-                            ui.add_space(14.0);
-                            let connected =
-                                status.gamepads.iter().filter(|g| g.connected).count();
-                            let (gp_color, gp_text) = if connected > 0 {
-                                (
-                                    Color32::from_rgb(65, 195, 115),
-                                    format!("● {}", t.connected_gamepads(loc, connected)),
-                                )
-                            } else {
-                                (
-                                    Color32::from_gray(150),
-                                    format!("○ {}", t.no_gamepad),
-                                )
-                            };
-                            ui.label(RichText::new(gp_text).color(gp_color));
                         }
-                        1 => {
-                            ui.label(RichText::new(t.ob_step2_title).size(18.0).strong());
-                            ui.add_space(6.0);
-                            ui.label(t.ob_step2_body);
-                            ui.add_space(8.0);
-                            for line in t.ob_step2_summary {
-                                ui.label(format!("• {line}"));
-                                ui.add_space(2.0);
+
+                        ui.add_space(10.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+
+                        // Footer: Skip | Back & Next / Done
+                        ui.horizontal(|ui| {
+                            if ui.button(t.ob_btn_skip).clicked() {
+                                finish_now = true;
                             }
-                            ui.add_space(10.0);
-                            ui.label(RichText::new(t.ob_step2_pick_hint).small().weak());
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                if ui.button("Desktop").clicked() {
-                                    self.raw = RawConfig::desktop_preset();
-                                    self.apply_config(false);
-                                    self.engine.set_enabled(true);
-                                }
-                                if ui.button("Navigation").clicked() {
-                                    self.raw = RawConfig::navigation_preset();
-                                    self.apply_config(false);
-                                    self.engine.set_enabled(true);
-                                }
-                            });
-                        }
-                        2 => {
-                            ui.label(RichText::new(t.ob_step3_title).size(18.0).strong());
-                            ui.add_space(6.0);
-                            ui.label(t.ob_step3_body);
-                            ui.add_space(10.0);
-                            for line in t.ob_step3_points {
-                                ui.label(format!("• {line}"));
-                                ui.add_space(4.0);
-                            }
-                        }
-                        _ => {
-                            ui.label(RichText::new(t.ob_step4_title).size(18.0).strong());
-                            ui.add_space(6.0);
-                            ui.label(t.ob_step4_body);
-                            ui.add_space(8.0);
-                            for line in t.ob_step4_points {
-                                ui.label(format!("• {line}"));
-                                ui.add_space(3.0);
-                            }
-                            ui.add_space(10.0);
-                            if ui
-                                .checkbox(
-                                    &mut self.app_config.auto_switch_enabled,
-                                    RichText::new(t.fs_enable).strong(),
-                                )
-                                .changed()
-                            {
-                                save_prefs = true;
-                                update_switch = true;
-                            }
-                        }
-                    },
-                );
 
-                ui.separator();
-                ui.add_space(6.0);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if step + 1 < TOTAL_STEPS {
+                                        if ui
+                                            .button(RichText::new(t.ob_btn_next).strong())
+                                            .clicked()
+                                        {
+                                            next_step = Some(step + 1);
+                                        }
+                                    } else if ui
+                                        .button(RichText::new(t.ob_btn_done).strong())
+                                        .clicked()
+                                    {
+                                        finish_now = true;
+                                    }
 
-                // Footer: Skip | Step Dots | Back & Next/Finish
-                ui.horizontal(|ui| {
-                    if ui.button(t.ob_btn_skip).clicked() {
-                        finish_now = true;
-                    }
-
-                    ui.add_space(16.0);
-                    let mut dots = String::new();
-                    for i in 0..TOTAL_STEPS {
-                        if i > 0 {
-                            dots.push(' ');
-                        }
-                        dots.push(if i == step { '●' } else { '○' });
-                    }
-                    ui.label(
-                        RichText::new(format!("{dots}  ({}/{TOTAL_STEPS})", step + 1))
-                            .small()
-                            .weak(),
-                    );
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if step + 1 < TOTAL_STEPS {
-                            if ui.button(RichText::new(t.ob_btn_next).strong()).clicked() {
-                                let ns = step + 1;
-                                next_step = Some(ns);
-                                if ns == 2 {
-                                    self.tab = Tab::Buttons;
-                                } else if ns == 3 {
-                                    self.tab = Tab::FastSwitch;
-                                }
-                            }
-                        } else if ui.button(RichText::new(t.ob_btn_finish).strong()).clicked() {
-                            finish_now = true;
-                        }
-
-                        if step > 0 && ui.button(t.ob_btn_prev).clicked() {
-                            next_step = Some(step - 1);
-                        }
+                                    if step > 0 && ui.button(t.ob_btn_prev).clicked() {
+                                        next_step = Some(step - 1);
+                                    }
+                                },
+                            );
+                        });
                     });
-                });
             });
+
+        // 4. Draw leader line + filled arrowhead connecting callout to spotlight target
+        let card_rect = callout_resp.response.rect;
+        let anchor_x = spot
+            .center()
+            .x
+            .clamp(card_rect.min.x + 22.0, card_rect.max.x - 22.0);
+        let (p_start, p_end) = if place_below {
+            (
+                Pos2::new(anchor_x, card_rect.min.y),
+                Pos2::new(spot.center().x, spot.max.y + 4.0),
+            )
+        } else {
+            (
+                Pos2::new(anchor_x, card_rect.max.y),
+                Pos2::new(spot.center().x, spot.min.y - 4.0),
+            )
+        };
+
+        let arrow_painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("onboarding_arrow"),
+        ));
+        draw_guide_arrow(&arrow_painter, p_start, p_end, accent);
 
         if save_prefs {
             self.save_app_config();
         }
-        if update_switch {
-            self.engine.update_switch_rules(
-                self.app_config.auto_switch_enabled,
-                self.app_config.switch_rules.clone(),
-            );
-        }
-
         if finish_now {
             self.complete_onboarding();
         } else {
@@ -1863,6 +1900,18 @@ impl eframe::App for PetitApp {
             self.applied_theme = self.app_config.theme;
             self.applied_scale = self.app_config.ui_scale;
         }
+
+        // Ensure the active tab matches the current spotlight tour step
+        if let Some(step) = self.onboarding_step {
+            let desired_tab = match step {
+                3 => Tab::FastSwitch,
+                _ => Tab::Buttons,
+            };
+            self.tab = desired_tab;
+        }
+
+        // Reset target rects each frame so spotlight tracks live layout
+        self.tour_targets = TourTargets::default();
 
         // Process active shortcut capture before rendering widgets
         self.process_shortcut_capture(ui.ctx());
@@ -1884,8 +1933,8 @@ impl eframe::App for PetitApp {
             Tab::About => self.render_about_tab(ui),
         });
 
-        // Show first-run onboarding tutorial modal if active
-        self.render_onboarding_modal(ui.ctx(), &status);
+        // Show spotlight coach-mark onboarding overlay if active
+        self.render_onboarding_overlay(ui.ctx());
 
         // Keep UI live for stick visualizers and button press indicators
         ui.ctx().request_repaint_after(Duration::from_millis(33));
@@ -1894,6 +1943,34 @@ impl eframe::App for PetitApp {
     fn on_exit(&mut self) {
         self.engine.shutdown();
     }
+}
+
+/// Draws a leader line with a filled triangular arrowhead from `start` to `end`.
+fn draw_guide_arrow(painter: &egui::Painter, start: Pos2, end: Pos2, color: Color32) {
+    let delta = end - start;
+    let len = delta.length();
+    if len < 2.0 {
+        return;
+    }
+    let dir = delta / len;
+    let perp = Vec2::new(-dir.y, dir.x);
+
+    let head_len = 10.0_f32.min(len * 0.45);
+    let head_half_w = 5.5;
+    let shaft_end = end - dir * (head_len * 0.75);
+
+    // Origin dot on callout edge
+    painter.circle_filled(start, 3.0, color);
+    // Leader line shaft
+    painter.line_segment([start, shaft_end], Stroke::new(2.0, color));
+    // Filled arrowhead
+    let left = end - dir * head_len + perp * head_half_w;
+    let right = end - dir * head_len - perp * head_half_w;
+    painter.add(egui::Shape::convex_polygon(
+        vec![end, left, right],
+        color,
+        Stroke::NONE,
+    ));
 }
 
 /// Forwards horizontal/side thumb-wheel scrolling (`delta.x`) into vertical scroll
