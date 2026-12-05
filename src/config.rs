@@ -6,6 +6,8 @@ use std::path::Path;
 use gilrs::Button as GamepadButton;
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::Locale;
+
 /// Canonical gamepad button metadata: (config key, human-friendly label, group).
 pub const BUTTON_SPECS: &[(&str, &str, &str)] = &[
     // Face buttons
@@ -35,6 +37,7 @@ pub const BUTTON_SPECS: &[(&str, &str, &str)] = &[
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RawConfig {
+    pub ui: UiConfig,
     pub general: GeneralConfig,
     pub triggers: TriggerConfig,
     pub left_stick: StickConfig,
@@ -45,11 +48,42 @@ pub struct RawConfig {
 impl Default for RawConfig {
     fn default() -> Self {
         Self {
+            ui: UiConfig::default(),
             general: GeneralConfig::default(),
             triggers: TriggerConfig::default(),
             left_stick: StickConfig::default(),
             right_stick: StickConfig::default(),
             buttons: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemePreference {
+    #[default]
+    Dark,
+    Light,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiConfig {
+    pub language: Locale,
+    pub theme: ThemePreference,
+    pub ui_scale: f32,
+    pub auto_start_mapping: bool,
+    pub side_wheel_scroll: bool,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            language: Locale::ZhCn,
+            theme: ThemePreference::Dark,
+            ui_scale: 1.0,
+            auto_start_mapping: true,
+            side_wheel_scroll: true,
         }
     }
 }

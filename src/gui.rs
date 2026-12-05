@@ -6,8 +6,11 @@ use eframe::egui::{
     Stroke, Vec2,
 };
 
-use crate::config::{BUTTON_SPECS, Config, RawConfig, StickConfig, parse_action};
+use crate::config::{
+    BUTTON_SPECS, Config, RawConfig, StickConfig, ThemePreference, parse_action,
+};
 use crate::engine::{EngineStatus, MapperEngine};
+use crate::i18n::{Locale, Strings};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -15,6 +18,8 @@ enum Tab {
     Sticks,
     General,
     TomlPreview,
+    Preferences,
+    About,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,55 +55,67 @@ struct CaptureState {
     was_engine_enabled: bool,
 }
 
-const QUICK_ACTIONS: &[(&str, &str)] = &[
-    ("滑鼠左鍵 (mouse:left)", "mouse:left"),
-    ("滑鼠右鍵 (mouse:right)", "mouse:right"),
-    ("滑鼠中鍵 (mouse:middle)", "mouse:middle"),
-    ("滑鼠側鍵返回 (mouse:back)", "mouse:back"),
-    ("滑鼠側鍵前進 (mouse:forward)", "mouse:forward"),
-    ("滾輪向上 (scroll:up)", "scroll:up"),
-    ("滾輪向下 (scroll:down)", "scroll:down"),
-    ("橫向滾輪左 (scroll:left)", "scroll:left"),
-    ("橫向滾輪右 (scroll:right)", "scroll:right"),
-    ("空白鍵 (key:space)", "key:space"),
-    ("Enter (key:enter)", "key:enter"),
-    ("Escape (key:esc)", "key:esc"),
-    ("Shift (key:shift)", "key:shift"),
-    ("Ctrl (key:ctrl)", "key:ctrl"),
-    ("Tab (key:tab)", "key:tab"),
-    ("Alt+Tab (combo:alt+tab)", "combo:alt+tab"),
-    ("複製 (combo:ctrl+c)", "combo:ctrl+c"),
-    ("貼上 (combo:ctrl+v)", "combo:ctrl+v"),
-    ("清除綁定", ""),
-];
+fn quick_actions(t: &'static Strings) -> [(&'static str, &'static str); 19] {
+    [
+        (t.qa_mouse_left, "mouse:left"),
+        (t.qa_mouse_right, "mouse:right"),
+        (t.qa_mouse_middle, "mouse:middle"),
+        (t.qa_mouse_back, "mouse:back"),
+        (t.qa_mouse_forward, "mouse:forward"),
+        (t.qa_scroll_up, "scroll:up"),
+        (t.qa_scroll_down, "scroll:down"),
+        (t.qa_scroll_left, "scroll:left"),
+        (t.qa_scroll_right, "scroll:right"),
+        (t.qa_space, "key:space"),
+        (t.qa_enter, "key:enter"),
+        (t.qa_esc, "key:esc"),
+        (t.qa_shift, "key:shift"),
+        (t.qa_ctrl, "key:ctrl"),
+        (t.qa_tab, "key:tab"),
+        (t.qa_alt_tab, "combo:alt+tab"),
+        (t.qa_copy, "combo:ctrl+c"),
+        (t.qa_paste, "combo:ctrl+v"),
+        (t.preset_clear, ""),
+    ]
+}
 
 pub fn run_gui(config_path: PathBuf, debug: bool) -> Result<(), String> {
+    let path_display = config_path.display().to_string();
     let (mut raw_config, startup_notice) = if config_path.exists() {
         match RawConfig::from_file(&config_path) {
-            Ok(cfg) => (
-                cfg,
-                Some(Notice {
-                    kind: NoticeKind::Info,
-                    text: format!("已載入配置檔：{}", config_path.display()),
-                }),
-            ),
-            Err(e) => (
-                RawConfig::recommended(),
-                Some(Notice {
-                    kind: NoticeKind::Error,
-                    text: format!("讀取配置失敗，已改用預設配置：{e}"),
-                }),
-            ),
+            Ok(cfg) => {
+                let loc = cfg.ui.language;
+                let msg = loc.text().notice_loaded(loc, &path_display);
+                (
+                    cfg,
+                    Some(Notice {
+                        kind: NoticeKind::Info,
+                        text: msg,
+                    }),
+                )
+            }
+            Err(e) => {
+                let cfg = RawConfig::recommended();
+                let loc = cfg.ui.language;
+                let msg = loc.text().notice_load_fallback(loc, &e.to_string());
+                (
+                    cfg,
+                    Some(Notice {
+                        kind: NoticeKind::Error,
+                        text: msg,
+                    }),
+                )
+            }
         }
     } else {
+        let cfg = RawConfig::recommended();
+        let loc = cfg.ui.language;
+        let msg = loc.text().notice_missing_default(loc, &path_display);
         (
-            RawConfig::recommended(),
+            cfg,
             Some(Notice {
                 kind: NoticeKind::Info,
-                text: format!(
-                    "找不到 {}，已載入預設配置（點擊「儲存並套用」即可建立檔案）",
-                    config_path.display()
-                ),
+                text: msg,
             }),
         )
     };
@@ -107,16 +124,17 @@ pub fn run_gui(config_path: PathBuf, debug: bool) -> Result<(), String> {
         raw_config.general.log_events = true;
     }
 
+    let auto_start = raw_config.ui.auto_start_mapping;
     let validated = Config::try_from_raw(raw_config.clone())
         .unwrap_or_else(|_| Config::try_from_raw(RawConfig::recommended()).expect("default valid"));
 
-    let engine = MapperEngine::start(validated, true);
+    let engine = MapperEngine::start(validated, auto_start);
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("petit")
-            .with_inner_size([880.0, 680.0])
-            .with_min_inner_size([640.0, 480.0]),
+            .with_inner_size([900.0, 680.0])
+            .with_min_inner_size([660.0, 480.0]),
         ..Default::default()
     };
 
@@ -124,7 +142,10 @@ pub fn run_gui(config_path: PathBuf, debug: bool) -> Result<(), String> {
         "petit",
         options,
         Box::new(move |cc| {
-            configure_fonts_and_style(&cc.egui_ctx);
+            configure_fonts(&cc.egui_ctx);
+            apply_theme_and_scale(&cc.egui_ctx, raw_config.ui.theme, raw_config.ui.ui_scale);
+            let initial_theme = raw_config.ui.theme;
+            let initial_scale = raw_config.ui.ui_scale;
             Ok(Box::new(PetitApp {
                 config_path_text: config_path.to_string_lossy().to_string(),
                 raw: raw_config.clone(),
@@ -135,48 +156,86 @@ pub fn run_gui(config_path: PathBuf, debug: bool) -> Result<(), String> {
                 capture: None,
                 manual_edit: None,
                 cancel_capture_rect: None,
+                applied_theme: initial_theme,
+                applied_scale: initial_scale,
             }))
         }),
     )
     .map_err(|e| format!("Failed to start petit GUI: {e}"))
 }
 
-fn configure_fonts_and_style(ctx: &egui::Context) {
-    // Load a Windows CJK system font as fallback so Chinese labels render crisply.
+fn configure_fonts(ctx: &egui::Context) {
+    // Load Simplified Chinese + Japanese system fallback fonts on Windows so all three
+    // locales (zh-CN, ja-JP, en-US) render crisply without missing glyphs.
     #[cfg(target_os = "windows")]
     {
-        let candidates = [
-            r"C:\Windows\Fonts\msjh.ttc",
-            r"C:\Windows\Fonts\msyh.ttc",
-            r"C:\Windows\Fonts\simhei.ttf",
+        let mut fonts = egui::FontDefinitions::default();
+        let mut added = Vec::new();
+
+        let cn_candidates = [
+            ("cjk_cn", r"C:\Windows\Fonts\msyh.ttc"),
+            ("cjk_cn", r"C:\Windows\Fonts\simhei.ttf"),
+            ("cjk_cn", r"C:\Windows\Fonts\msjh.ttc"),
         ];
-        for path in candidates {
+        for (name, path) in cn_candidates {
             if let Ok(bytes) = std::fs::read(path) {
-                let mut fonts = egui::FontDefinitions::default();
-                fonts.font_data.insert(
-                    "cjk_fallback".to_owned(),
-                    egui::FontData::from_owned(bytes).into(),
-                );
-                if let Some(prop) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-                    prop.push("cjk_fallback".to_owned());
-                }
-                if let Some(mono) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
-                    mono.push("cjk_fallback".to_owned());
-                }
-                ctx.set_fonts(fonts);
+                fonts
+                    .font_data
+                    .insert(name.to_owned(), egui::FontData::from_owned(bytes).into());
+                added.push(name.to_owned());
                 break;
             }
         }
-    }
 
-    ctx.set_visuals(egui::Visuals::dark());
-    ctx.style_mut_of(egui::Theme::Dark, |style| {
-        // Dedicated, comfortable right-side scrollbar that adapts cleanly to window size
+        let jp_candidates = [
+            ("cjk_jp", r"C:\Windows\Fonts\YuGothM.ttc"),
+            ("cjk_jp", r"C:\Windows\Fonts\meiryo.ttc"),
+            ("cjk_jp", r"C:\Windows\Fonts\msgothic.ttc"),
+        ];
+        for (name, path) in jp_candidates {
+            if let Ok(bytes) = std::fs::read(path) {
+                fonts
+                    .font_data
+                    .insert(name.to_owned(), egui::FontData::from_owned(bytes).into());
+                added.push(name.to_owned());
+                break;
+            }
+        }
+
+        if !added.is_empty() {
+            for font_name in &added {
+                if let Some(prop) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+                    prop.push(font_name.clone());
+                }
+                if let Some(mono) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+                    mono.push(font_name.clone());
+                }
+            }
+            ctx.set_fonts(fonts);
+        }
+    }
+}
+
+fn apply_theme_and_scale(ctx: &egui::Context, theme: ThemePreference, ui_scale: f32) {
+    let egui_theme = match theme {
+        ThemePreference::Dark => {
+            ctx.set_visuals(egui::Visuals::dark());
+            egui::Theme::Dark
+        }
+        ThemePreference::Light => {
+            ctx.set_visuals(egui::Visuals::light());
+            egui::Theme::Light
+        }
+    };
+
+    ctx.style_mut_of(egui_theme, |style| {
         style.spacing.scroll = egui::style::ScrollStyle::solid();
         style.spacing.scroll.bar_width = 10.0;
         style.spacing.scroll.bar_inner_margin = 4.0;
         style.spacing.scroll.bar_outer_margin = 2.0;
     });
+
+    ctx.set_zoom_factor(ui_scale.clamp(0.8, 1.6));
 }
 
 struct PetitApp {
@@ -189,9 +248,19 @@ struct PetitApp {
     capture: Option<CaptureState>,
     manual_edit: Option<CaptureTarget>,
     cancel_capture_rect: Option<egui::Rect>,
+    applied_theme: ThemePreference,
+    applied_scale: f32,
 }
 
 impl PetitApp {
+    fn locale(&self) -> Locale {
+        self.raw.ui.language
+    }
+
+    fn t(&self) -> &'static Strings {
+        self.raw.ui.language.text()
+    }
+
     fn is_dirty(&self) -> bool {
         self.raw != self.saved_raw
     }
@@ -218,9 +287,10 @@ impl PetitApp {
         if let Some(state) = self.capture.take() {
             if let Some(action) = captured_action {
                 self.set_target_action(&state.target, action.clone());
+                let loc = self.locale();
                 self.notice = Some(Notice {
                     kind: NoticeKind::Info,
-                    text: format!("已錄製：{action}（點擊「套用」或「儲存並套用」生效）"),
+                    text: loc.text().notice_captured(loc, &action),
                 });
             }
             if state.was_engine_enabled {
@@ -282,7 +352,7 @@ impl PetitApp {
         let mut result: Option<Option<String>> = None;
 
         ctx.input(|i| {
-            // 1. Check keyboard key press events
+            // 1. Keyboard key press events
             for ev in &i.events {
                 if let Event::Key {
                     key,
@@ -292,7 +362,7 @@ impl PetitApp {
                 } = ev
                 {
                     if *key == Key::Escape && !modifiers.any() {
-                        result = Some(None); // cancel
+                        result = Some(None);
                         return;
                     }
                     if let Some(action) = format_key_with_modifiers(*key, *modifiers) {
@@ -302,7 +372,7 @@ impl PetitApp {
                 }
             }
 
-            // 2. Check standalone modifier press & release (e.g. user pressed Shift alone)
+            // 2. Standalone modifier press & release
             let cur_mods = i.modifiers;
             if cur_mods.any() {
                 state.seen_modifiers = state.seen_modifiers | cur_mods;
@@ -314,7 +384,7 @@ impl PetitApp {
                 state.seen_modifiers = Modifiers::NONE;
             }
 
-            // 3. Check mouse button press (ignore if clicking the "取消" button)
+            // 3. Mouse button press (ignore clicking Cancel)
             let pointer_pos = i.pointer.interact_pos();
             let on_cancel = match (pointer_pos, cancel_rect) {
                 (Some(p), Some(r)) => r.contains(p),
@@ -335,7 +405,7 @@ impl PetitApp {
                 }
             }
 
-            // 4. Check scroll wheel (vertical & horizontal / side wheel)
+            // 4. Scroll wheel (vertical & horizontal / side wheel)
             let scroll = i.smooth_scroll_delta;
             if scroll.y.abs() >= scroll.x.abs() && scroll.y.abs() > 0.5 {
                 let dir = if scroll.y > 0.0 {
@@ -361,12 +431,15 @@ impl PetitApp {
 
     fn apply_config(&mut self, also_save: bool) {
         self.finish_capture(None);
+        let loc = self.locale();
+        let t = loc.text();
+
         let validated = match Config::try_from_raw(self.raw.clone()) {
             Ok(c) => c,
             Err(e) => {
                 self.notice = Some(Notice {
                     kind: NoticeKind::Error,
-                    text: format!("配置驗證失敗：{e}"),
+                    text: t.notice_validation_error(loc, &e.to_string()),
                 });
                 return;
             }
@@ -377,14 +450,14 @@ impl PetitApp {
             if path.as_os_str().is_empty() {
                 self.notice = Some(Notice {
                     kind: NoticeKind::Error,
-                    text: "請先輸入有效的配置檔路徑".to_string(),
+                    text: t.notice_empty_path.to_string(),
                 });
                 return;
             }
             if let Err(e) = self.raw.save_to_file(&path) {
                 self.notice = Some(Notice {
                     kind: NoticeKind::Error,
-                    text: format!("儲存失敗：{e}"),
+                    text: t.notice_save_error(loc, &e.to_string()),
                 });
                 return;
             }
@@ -392,13 +465,13 @@ impl PetitApp {
             self.engine.reload_config(validated);
             self.notice = Some(Notice {
                 kind: NoticeKind::Success,
-                text: format!("已儲存至 {} 並即時套用", path.display()),
+                text: t.notice_saved_applied(loc, &path.display().to_string()),
             });
         } else {
             self.engine.reload_config(validated);
             self.notice = Some(Notice {
                 kind: NoticeKind::Success,
-                text: "已即時套用配置（尚未寫入檔案）".to_string(),
+                text: t.notice_apply_only.to_string(),
             });
         }
     }
@@ -409,25 +482,29 @@ impl PetitApp {
         match RawConfig::from_file(&path) {
             Ok(loaded) => match Config::try_from_raw(loaded.clone()) {
                 Ok(validated) => {
+                    let loc = loaded.ui.language;
+                    let t = loc.text();
                     self.raw = loaded.clone();
                     self.saved_raw = loaded;
                     self.engine.reload_config(validated);
                     self.notice = Some(Notice {
                         kind: NoticeKind::Success,
-                        text: format!("已重新載入 {}", path.display()),
+                        text: t.notice_reloaded(loc, &path.display().to_string()),
                     });
                 }
                 Err(e) => {
+                    let loc = self.locale();
                     self.notice = Some(Notice {
                         kind: NoticeKind::Error,
-                        text: format!("配置內容有誤：{e}"),
+                        text: loc.text().notice_validation_error(loc, &e.to_string()),
                     });
                 }
             },
             Err(e) => {
+                let loc = self.locale();
                 self.notice = Some(Notice {
                     kind: NoticeKind::Error,
-                    text: format!("載入失敗：{e}"),
+                    text: loc.text().notice_load_error(loc, &e.to_string()),
                 });
             }
         }
@@ -435,39 +512,41 @@ impl PetitApp {
 
     fn reset_default(&mut self) {
         self.finish_capture(None);
+        let keep_ui = self.raw.ui.clone();
         self.raw = RawConfig::recommended();
+        self.raw.ui = keep_ui;
+        let t = self.t();
         self.notice = Some(Notice {
             kind: NoticeKind::Info,
-            text: "已重設為預設配置（點擊「套用」或「儲存並套用」生效）".to_string(),
+            text: t.notice_reset_default.to_string(),
         });
     }
 
     fn render_top_bar(&mut self, ui: &mut egui::Ui, status: &EngineStatus) {
+        let loc = self.locale();
+        let t = loc.text();
+        let dark = ui.visuals().dark_mode;
+
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("petit")
-                    .size(22.0)
-                    .strong()
-                    .color(Color32::from_rgb(130, 195, 255)),
-            );
-            ui.label(
-                RichText::new("手柄鍵鼠映射工具")
-                    .size(13.0)
-                    .color(Color32::from_gray(160)),
-            );
+            let brand_color = if dark {
+                Color32::from_rgb(130, 195, 255)
+            } else {
+                Color32::from_rgb(30, 100, 190)
+            };
+            ui.label(RichText::new("petit").size(22.0).strong().color(brand_color));
+            ui.label(RichText::new(t.app_subtitle).size(13.0).weak());
 
             ui.separator();
 
-            // Status pill
             let (dot_color, status_text) = if status.error.is_some() {
-                (Color32::from_rgb(240, 90, 90), "引擎錯誤")
+                (Color32::from_rgb(225, 70, 70), t.status_error)
             } else if self.capture.is_some() {
-                (Color32::from_rgb(90, 200, 255), "錄製按鍵中...")
+                (Color32::from_rgb(65, 175, 240), t.status_capturing)
             } else if status.enabled {
-                (Color32::from_rgb(80, 215, 130), "映射中")
+                (Color32::from_rgb(60, 190, 110), t.status_running)
             } else {
-                (Color32::from_rgb(240, 190, 80), "已暫停")
+                (Color32::from_rgb(220, 165, 45), t.status_paused)
             };
             ui.label(
                 RichText::new(format!("● {status_text}"))
@@ -476,23 +555,24 @@ impl PetitApp {
             );
 
             let connected_count = status.gamepads.iter().filter(|g| g.connected).count();
-            let gp_text = if connected_count > 0 {
-                format!("{connected_count} 個手柄已連接")
+            if connected_count > 0 {
+                let gp_color = if dark {
+                    Color32::from_rgb(130, 215, 170)
+                } else {
+                    Color32::from_rgb(30, 130, 80)
+                };
+                ui.label(
+                    RichText::new(t.connected_gamepads(loc, connected_count)).color(gp_color),
+                );
             } else {
-                "未偵測到手柄".to_string()
-            };
-            let gp_color = if connected_count > 0 {
-                Color32::from_rgb(140, 220, 180)
-            } else {
-                Color32::from_gray(145)
-            };
-            ui.label(RichText::new(gp_text).color(gp_color));
+                ui.label(RichText::new(t.no_gamepad).weak());
+            }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let toggle_label = if status.enabled {
-                    "⏸ 暫停映射"
+                    t.btn_pause
                 } else {
-                    "▶ 開始映射"
+                    t.btn_start
                 };
                 if ui.button(RichText::new(toggle_label).strong()).clicked() {
                     self.finish_capture(None);
@@ -505,42 +585,45 @@ impl PetitApp {
 
         // Config file bar
         ui.horizontal_wrapped(|ui| {
-            ui.label("配置檔：");
+            ui.label(t.label_config_file);
             ui.add_sized(
-                [260.0, 22.0],
+                [240.0, 22.0],
                 egui::TextEdit::singleline(&mut self.config_path_text).hint_text("config.toml"),
             );
-            if ui.button("載入").clicked() {
+            if ui.button(t.btn_load).clicked() {
                 self.reload_from_disk();
             }
-            if ui.button("套用").clicked() {
+            if ui.button(t.btn_apply).clicked() {
                 self.apply_config(false);
             }
-            if ui.button(RichText::new("儲存並套用").strong()).clicked() {
+            if ui.button(RichText::new(t.btn_save_apply).strong()).clicked() {
                 self.apply_config(true);
             }
-            if ui.button("重設預設").clicked() {
+            if ui.button(t.btn_reset_default).clicked() {
                 self.reset_default();
             }
             if self.is_dirty() {
-                ui.label(
-                    RichText::new("● 未儲存")
-                        .color(Color32::from_rgb(245, 190, 90))
-                        .small(),
-                );
+                let unsaved_color = if dark {
+                    Color32::from_rgb(245, 190, 90)
+                } else {
+                    Color32::from_rgb(190, 115, 15)
+                };
+                ui.label(RichText::new(t.badge_unsaved).color(unsaved_color).small());
             }
         });
 
         // Engine error or notice banner
         if let Some(err) = &status.error {
             ui.add_space(4.0);
-            ui.colored_label(Color32::from_rgb(245, 105, 105), format!("⚠ {err}"));
+            ui.colored_label(Color32::from_rgb(230, 80, 80), format!("⚠ {err}"));
         } else if let Some(notice) = &self.notice {
             ui.add_space(4.0);
-            let color = match notice.kind {
-                NoticeKind::Info => Color32::from_rgb(150, 195, 240),
-                NoticeKind::Success => Color32::from_rgb(100, 220, 145),
-                NoticeKind::Error => Color32::from_rgb(245, 105, 105),
+            let color = match (notice.kind, dark) {
+                (NoticeKind::Info, true) => Color32::from_rgb(150, 195, 240),
+                (NoticeKind::Info, false) => Color32::from_rgb(35, 105, 175),
+                (NoticeKind::Success, true) => Color32::from_rgb(100, 220, 145),
+                (NoticeKind::Success, false) => Color32::from_rgb(30, 140, 75),
+                (NoticeKind::Error, _) => Color32::from_rgb(230, 80, 80),
             };
             ui.colored_label(color, &notice.text);
         }
@@ -549,58 +632,50 @@ impl PetitApp {
         ui.separator();
 
         // Navigation tabs
-        ui.horizontal(|ui| {
-            if ui
-                .selectable_value(&mut self.tab, Tab::Buttons, "按鍵映射")
-                .clicked()
-            {
-                self.finish_capture(None);
+        ui.horizontal_wrapped(|ui| {
+            for (tab_id, label) in [
+                (Tab::Buttons, t.tab_buttons),
+                (Tab::Sticks, t.tab_sticks),
+                (Tab::General, t.tab_general),
+                (Tab::TomlPreview, t.tab_toml),
+            ] {
+                if ui.selectable_value(&mut self.tab, tab_id, label).clicked() {
+                    self.finish_capture(None);
+                }
             }
-            if ui
-                .selectable_value(&mut self.tab, Tab::Sticks, "搖桿設定")
-                .clicked()
-            {
-                self.finish_capture(None);
-            }
-            if ui
-                .selectable_value(&mut self.tab, Tab::General, "一般與板機")
-                .clicked()
-            {
-                self.finish_capture(None);
-            }
-            if ui
-                .selectable_value(&mut self.tab, Tab::TomlPreview, "TOML 預覽")
-                .clicked()
-            {
-                self.finish_capture(None);
+            ui.separator();
+            for (tab_id, label) in [
+                (Tab::Preferences, t.tab_preferences),
+                (Tab::About, t.tab_about),
+            ] {
+                if ui.selectable_value(&mut self.tab, tab_id, label).clicked() {
+                    self.finish_capture(None);
+                }
             }
         });
         ui.add_space(2.0);
     }
 
     fn render_buttons_tab(&mut self, ui: &mut egui::Ui, status: &EngineStatus) {
-        ui.label(
-            RichText::new(
-                "點擊按鍵框後，直接按下鍵盤（含組合鍵）、滑鼠按鍵或滾輪即可快速設定；也可點擊 ✎ 手動輸入或從「常用 ▾」選擇。",
-            )
-            .small()
-            .color(Color32::from_gray(165)),
-        );
+        let t = self.t();
+        ui.label(RichText::new(t.buttons_hint).small().weak());
         ui.add_space(8.0);
 
         let groups = [
-            ("Face", "面鍵 (Face Buttons)"),
-            ("Triggers", "肩鍵與板機 (Shoulders & Triggers)"),
-            ("D-Pad", "方向鍵 (D-Pad)"),
-            ("Menu & Sticks", "選單與搖桿按壓 (Menu & Sticks)"),
+            ("Face", t.group_face),
+            ("Triggers", t.group_triggers),
+            ("D-Pad", t.group_dpad),
+            ("Menu & Sticks", t.group_menu_sticks),
         ];
 
-        let is_capturing_any = self.capture.is_some();
+        let side_scroll_on = self.raw.ui.side_wheel_scroll && self.capture.is_none();
+        let presets = quick_actions(t);
+        let dark = ui.visuals().dark_mode;
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                forward_side_wheel_to_vertical(ui, !is_capturing_any);
+                forward_side_wheel_to_vertical(ui, side_scroll_on);
 
                 for (group_id, group_title) in groups {
                     ui.add_space(4.0);
@@ -620,9 +695,11 @@ impl PetitApp {
                                 let is_pressed =
                                     status.pressed_buttons.iter().any(|b| b == key);
                                 let indicator_color = if is_pressed {
-                                    Color32::from_rgb(90, 225, 255)
-                                } else {
+                                    Color32::from_rgb(65, 200, 245)
+                                } else if dark {
                                     Color32::from_gray(80)
+                                } else {
+                                    Color32::from_gray(180)
                                 };
                                 ui.horizontal(|ui| {
                                     ui.set_min_width(195.0);
@@ -641,7 +718,7 @@ impl PetitApp {
 
                                 if is_this_capturing {
                                     let btn = egui::Button::new(
-                                        RichText::new("請按下按鍵 / 滑鼠 / 滾輪...")
+                                        RichText::new(t.capture_prompt)
                                             .color(Color32::WHITE)
                                             .strong(),
                                     )
@@ -653,7 +730,7 @@ impl PetitApp {
                                     let resp = ui.add_sized(
                                         [240.0, 24.0],
                                         egui::TextEdit::singleline(&mut val)
-                                            .hint_text("輸入動作，例如 key:space"),
+                                            .hint_text(t.manual_input_hint),
                                     );
                                     if resp.changed() {
                                         self.set_target_action(&target, val);
@@ -663,19 +740,16 @@ impl PetitApp {
                                     }
                                 } else {
                                     let display_text = if current_val.is_empty() {
-                                        RichText::new("點擊按下按鍵設定...")
-                                            .color(Color32::from_gray(120))
+                                        RichText::new(t.click_to_bind).weak()
                                     } else {
-                                        RichText::new(&current_val)
-                                            .monospace()
-                                            .color(Color32::from_gray(235))
+                                        RichText::new(&current_val).monospace()
                                     };
                                     let btn = egui::Button::new(display_text)
-                                        .fill(Color32::from_gray(32))
-                                        .stroke(Stroke::new(1.0, Color32::from_gray(68)));
+                                        .fill(ui.visuals().extreme_bg_color)
+                                        .stroke(ui.visuals().widgets.inactive.bg_stroke);
                                     if ui
                                         .add_sized([240.0, 24.0], btn)
-                                        .on_hover_text("點擊後直接按鍵盤、滑鼠或滾輪進行綁定")
+                                        .on_hover_text(t.click_to_bind_tooltip)
                                         .clicked()
                                     {
                                         self.start_capture(target.clone(), status.enabled);
@@ -684,14 +758,14 @@ impl PetitApp {
 
                                 // Manual edit or Cancel button
                                 if is_this_capturing {
-                                    let cancel_resp = ui.button("取消");
+                                    let cancel_resp = ui.button(t.btn_cancel);
                                     self.cancel_capture_rect = Some(cancel_resp.rect);
                                     if cancel_resp.clicked() {
                                         self.finish_capture(None);
                                     }
                                 } else if ui
-                                    .button(if is_this_manual { "完成" } else { "✎" })
-                                    .on_hover_text("手動輸入文字")
+                                    .button(if is_this_manual { t.btn_done } else { "✎" })
+                                    .on_hover_text(t.tooltip_manual_edit)
                                     .clicked()
                                 {
                                     if is_this_manual {
@@ -703,8 +777,8 @@ impl PetitApp {
                                 }
 
                                 // Quick preset menu
-                                ui.menu_button("常用 ▾", |ui| {
-                                    for &(preset_label, preset_val) in QUICK_ACTIONS {
+                                ui.menu_button(t.menu_presets, |ui| {
+                                    for &(preset_label, preset_val) in &presets {
                                         if ui.button(preset_label).clicked() {
                                             self.finish_capture(None);
                                             self.manual_edit = None;
@@ -735,8 +809,10 @@ impl PetitApp {
     }
 
     fn render_sticks_tab(&mut self, ui: &mut egui::Ui, status: &EngineStatus) {
+        let loc = self.locale();
+        let t = loc.text();
         let default_dz = self.raw.general.deadzone;
-        let is_capturing_any = self.capture.is_some();
+        let side_scroll_on = self.raw.ui.side_wheel_scroll && self.capture.is_none();
         let wide = ui.available_width() >= 680.0;
 
         let mut pending_start_capture: Option<CaptureTarget> = None;
@@ -747,15 +823,16 @@ impl PetitApp {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                forward_side_wheel_to_vertical(ui, !is_capturing_any);
+                forward_side_wheel_to_vertical(ui, side_scroll_on);
 
                 if wide {
                     ui.columns(2, |cols| {
                         render_stick_editor(
                             &mut cols[0],
+                            loc,
                             "left_stick",
                             true,
-                            "左搖桿 (Left Stick)",
+                            t.left_stick_title,
                             &mut self.raw.left_stick,
                             default_dz,
                             status.left_stick,
@@ -768,9 +845,10 @@ impl PetitApp {
                         );
                         render_stick_editor(
                             &mut cols[1],
+                            loc,
                             "right_stick",
                             false,
-                            "右搖桿 (Right Stick)",
+                            t.right_stick_title,
                             &mut self.raw.right_stick,
                             default_dz,
                             status.right_stick,
@@ -785,9 +863,10 @@ impl PetitApp {
                 } else {
                     render_stick_editor(
                         ui,
+                        loc,
                         "left_stick",
                         true,
-                        "左搖桿 (Left Stick)",
+                        t.left_stick_title,
                         &mut self.raw.left_stick,
                         default_dz,
                         status.left_stick,
@@ -801,9 +880,10 @@ impl PetitApp {
                     ui.add_space(10.0);
                     render_stick_editor(
                         ui,
+                        loc,
                         "right_stick",
                         false,
-                        "右搖桿 (Right Stick)",
+                        t.right_stick_title,
                         &mut self.raw.right_stick,
                         default_dz,
                         status.right_stick,
@@ -835,41 +915,42 @@ impl PetitApp {
     }
 
     fn render_general_tab(&mut self, ui: &mut egui::Ui, status: &EngineStatus) {
-        let is_capturing_any = self.capture.is_some();
+        let t = self.t();
+        let side_scroll_on = self.raw.ui.side_wheel_scroll && self.capture.is_none();
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                forward_side_wheel_to_vertical(ui, !is_capturing_any);
+                forward_side_wheel_to_vertical(ui, side_scroll_on);
 
                 egui::Grid::new("general_settings_grid")
                     .num_columns(2)
                     .spacing([18.0, 10.0])
                     .show(ui, |ui| {
-                        ui.label("輪詢頻率 (Poll Rate Hz)：");
+                        ui.label(t.label_poll_rate);
                         ui.add(
                             egui::Slider::new(&mut self.raw.general.poll_rate_hz, 30..=500)
                                 .suffix(" Hz"),
                         );
                         ui.end_row();
 
-                        ui.label("全域預設死區 (Deadzone)：");
+                        ui.label(t.label_default_deadzone);
                         ui.add(
                             egui::Slider::new(&mut self.raw.general.deadzone, 0.0..=0.5)
                                 .fixed_decimals(2),
                         );
                         ui.end_row();
 
-                        ui.label("類比板機觸發閾值 (Trigger)：");
+                        ui.label(t.label_trigger_threshold);
                         ui.add(
                             egui::Slider::new(&mut self.raw.triggers.threshold, 0.05..=0.95)
                                 .fixed_decimals(2),
                         );
                         ui.end_row();
 
-                        ui.label("目標手柄：");
+                        ui.label(t.label_target_gamepad);
                         let selected_label = match self.raw.general.gamepad_index {
-                            None => "所有已連接的手柄".to_string(),
+                            None => t.all_gamepads.to_string(),
                             Some(idx) => {
                                 if let Some(gp) = status.gamepads.iter().find(|g| g.index == idx) {
                                     format!("[#{idx}] {}", gp.name)
@@ -884,7 +965,7 @@ impl PetitApp {
                                 ui.selectable_value(
                                     &mut self.raw.general.gamepad_index,
                                     None,
-                                    "所有已連接的手柄",
+                                    t.all_gamepads,
                                 );
                                 for gp in &status.gamepads {
                                     ui.selectable_value(
@@ -896,8 +977,8 @@ impl PetitApp {
                             });
                         ui.end_row();
 
-                        ui.label("終端事件除錯輸出：");
-                        ui.checkbox(&mut self.raw.general.log_events, "啟用 log_events");
+                        ui.label(t.label_log_events);
+                        ui.checkbox(&mut self.raw.general.log_events, t.checkbox_log_events);
                         ui.end_row();
                     });
 
@@ -905,18 +986,19 @@ impl PetitApp {
                 ui.separator();
                 ui.add_space(8.0);
 
-                ui.label(RichText::new("已偵測的手柄").strong().size(14.0));
+                ui.label(RichText::new(t.section_detected_gamepads).strong().size(14.0));
                 ui.add_space(4.0);
                 if status.gamepads.is_empty() {
-                    ui.label(
-                        RichText::new("尚未偵測到手柄，請插入或開啟控制器。")
-                            .color(Color32::from_gray(150)),
-                    );
+                    ui.label(RichText::new(t.no_gamepads_detected).weak());
                 } else {
                     for gp in &status.gamepads {
-                        let badge = if gp.connected { "已連接" } else { "已斷線" };
+                        let badge = if gp.connected {
+                            t.badge_connected
+                        } else {
+                            t.badge_disconnected
+                        };
                         let color = if gp.connected {
-                            Color32::from_rgb(100, 220, 145)
+                            Color32::from_rgb(65, 195, 115)
                         } else {
                             Color32::from_gray(140)
                         };
@@ -929,19 +1011,13 @@ impl PetitApp {
                 }
 
                 ui.add_space(14.0);
-                ui.label(RichText::new("即時事件監控").strong().size(14.0));
+                ui.label(RichText::new(t.section_live_events).strong().size(14.0));
                 ui.add_space(4.0);
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     ui.set_min_height(130.0);
                     ui.set_width(ui.available_width());
                     if status.recent_events.is_empty() {
-                        ui.label(
-                            RichText::new(
-                                "尚無事件記錄（按下手柄按鍵或移動搖桿即可在此看到事件）",
-                            )
-                            .color(Color32::from_gray(140))
-                            .small(),
-                        );
+                        ui.label(RichText::new(t.no_events_yet).weak().small());
                     } else {
                         for line in status.recent_events.iter().rev().take(12) {
                             ui.label(RichText::new(line).monospace().small());
@@ -952,28 +1028,29 @@ impl PetitApp {
     }
 
     fn render_toml_preview_tab(&mut self, ui: &mut egui::Ui) {
+        let t = self.t();
         let preview = match self.raw.to_toml_string() {
             Ok(s) => s,
-            Err(e) => format!("# 序列化錯誤：{e}"),
+            Err(e) => format!("# TOML error: {e}"),
         };
 
         ui.horizontal(|ui| {
-            ui.label("即時產生的 TOML 配置預覽：");
-            if ui.button("複製 TOML").clicked() {
+            ui.label(t.toml_preview_title);
+            if ui.button(t.btn_copy_toml).clicked() {
                 ui.ctx().copy_text(preview.clone());
                 self.notice = Some(Notice {
                     kind: NoticeKind::Success,
-                    text: "已複製 TOML 到剪貼簿".to_string(),
+                    text: t.notice_copied_toml.to_string(),
                 });
             }
         });
         ui.add_space(6.0);
 
-        let is_capturing_any = self.capture.is_some();
+        let side_scroll_on = self.raw.ui.side_wheel_scroll && self.capture.is_none();
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                forward_side_wheel_to_vertical(ui, !is_capturing_any);
+                forward_side_wheel_to_vertical(ui, side_scroll_on);
                 let mut text = preview;
                 ui.add(
                     egui::TextEdit::multiline(&mut text)
@@ -984,10 +1061,198 @@ impl PetitApp {
                 );
             });
     }
+
+    fn render_preferences_tab(&mut self, ui: &mut egui::Ui) {
+        let t = self.t();
+        let side_scroll_on = self.raw.ui.side_wheel_scroll && self.capture.is_none();
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                forward_side_wheel_to_vertical(ui, side_scroll_on);
+
+                ui.label(RichText::new(t.pref_title).strong().size(18.0));
+                ui.label(RichText::new(t.pref_subtitle).weak());
+                ui.add_space(12.0);
+
+                egui::Frame::group(ui.style())
+                    .inner_margin(14.0)
+                    .corner_radius(CornerRadius::same(6))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        egui::Grid::new("preferences_grid")
+                            .num_columns(2)
+                            .spacing([20.0, 12.0])
+                            .show(ui, |ui| {
+                                ui.label(t.pref_language);
+                                egui::ComboBox::from_id_salt("pref_language_combo")
+                                    .selected_text(self.raw.ui.language.display_name())
+                                    .show_ui(ui, |ui| {
+                                        for loc in Locale::ALL {
+                                            ui.selectable_value(
+                                                &mut self.raw.ui.language,
+                                                loc,
+                                                loc.display_name(),
+                                            );
+                                        }
+                                    });
+                                ui.end_row();
+
+                                ui.label(t.pref_theme);
+                                ui.horizontal(|ui| {
+                                    ui.selectable_value(
+                                        &mut self.raw.ui.theme,
+                                        ThemePreference::Dark,
+                                        t.theme_dark,
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.raw.ui.theme,
+                                        ThemePreference::Light,
+                                        t.theme_light,
+                                    );
+                                });
+                                ui.end_row();
+
+                                ui.label(t.pref_ui_scale);
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::Slider::new(&mut self.raw.ui.ui_scale, 0.85..=1.50)
+                                            .fixed_decimals(2)
+                                            .suffix("x"),
+                                    );
+                                    if (self.raw.ui.ui_scale - 1.0).abs() > 0.01
+                                        && ui.button("1.00x").clicked()
+                                    {
+                                        self.raw.ui.ui_scale = 1.0;
+                                    }
+                                });
+                                ui.end_row();
+
+                                ui.label(t.pref_auto_start);
+                                ui.checkbox(
+                                    &mut self.raw.ui.auto_start_mapping,
+                                    t.pref_auto_start_desc,
+                                );
+                                ui.end_row();
+
+                                ui.label(t.pref_side_wheel);
+                                ui.checkbox(
+                                    &mut self.raw.ui.side_wheel_scroll,
+                                    t.pref_side_wheel_desc,
+                                );
+                                ui.end_row();
+                            });
+                    });
+
+                ui.add_space(10.0);
+                ui.label(RichText::new(t.pref_save_hint).small().weak());
+            });
+    }
+
+    fn render_about_tab(&mut self, ui: &mut egui::Ui) {
+        let t = self.t();
+        let dark = ui.visuals().dark_mode;
+        let side_scroll_on = self.raw.ui.side_wheel_scroll && self.capture.is_none();
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                forward_side_wheel_to_vertical(ui, side_scroll_on);
+
+                egui::Frame::group(ui.style())
+                    .inner_margin(16.0)
+                    .corner_radius(CornerRadius::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let brand_color = if dark {
+                            Color32::from_rgb(130, 195, 255)
+                        } else {
+                            Color32::from_rgb(30, 100, 190)
+                        };
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("petit")
+                                    .size(28.0)
+                                    .strong()
+                                    .color(brand_color),
+                            );
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} v{}",
+                                    t.about_version,
+                                    env!("CARGO_PKG_VERSION")
+                                ))
+                                .monospace()
+                                .weak(),
+                            );
+                        });
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(t.about_tagline).strong().size(14.0));
+                        ui.add_space(6.0);
+                        ui.label(t.about_description);
+                    });
+
+                ui.add_space(12.0);
+
+                egui::Frame::group(ui.style())
+                    .inner_margin(14.0)
+                    .corner_radius(CornerRadius::same(6))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(t.about_features_title).strong().size(14.0));
+                        ui.add_space(4.0);
+                        for item in t.about_features {
+                            ui.label(format!("• {item}"));
+                        }
+                    });
+
+                ui.add_space(10.0);
+
+                egui::Frame::group(ui.style())
+                    .inner_margin(14.0)
+                    .corner_radius(CornerRadius::same(6))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(t.about_shortcuts_title).strong().size(14.0));
+                        ui.add_space(4.0);
+                        for tip in t.about_shortcuts {
+                            ui.label(format!("• {tip}"));
+                        }
+                    });
+
+                ui.add_space(10.0);
+
+                egui::Frame::group(ui.style())
+                    .inner_margin(14.0)
+                    .corner_radius(CornerRadius::same(6))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(t.about_tech_title).strong().size(14.0));
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(
+                                "Rust · gilrs (Gamepad) · enigo (Keyboard & Mouse) · eframe / egui (GUI) · serde + toml",
+                            )
+                            .monospace()
+                            .small(),
+                        );
+                    });
+            });
+    }
 }
 
 impl eframe::App for PetitApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Apply live theme or UI scale changes immediately
+        if self.applied_theme != self.raw.ui.theme
+            || (self.applied_scale - self.raw.ui.ui_scale).abs() > 0.001
+        {
+            apply_theme_and_scale(ui.ctx(), self.raw.ui.theme, self.raw.ui.ui_scale);
+            self.applied_theme = self.raw.ui.theme;
+            self.applied_scale = self.raw.ui.ui_scale;
+        }
+
         // Process active shortcut capture before rendering widgets
         self.process_shortcut_capture(ui.ctx());
         self.cancel_capture_rect = None;
@@ -1003,6 +1268,8 @@ impl eframe::App for PetitApp {
             Tab::Sticks => self.render_sticks_tab(ui, &status),
             Tab::General => self.render_general_tab(ui, &status),
             Tab::TomlPreview => self.render_toml_preview_tab(ui),
+            Tab::Preferences => self.render_preferences_tab(ui),
+            Tab::About => self.render_about_tab(ui),
         });
 
         // Keep UI live for stick visualizers and button press indicators
@@ -1034,14 +1301,14 @@ fn forward_side_wheel_to_vertical(ui: &mut egui::Ui, enabled: bool) {
 
 fn render_validation_badge(ui: &mut egui::Ui, current: &str) {
     if current.trim().is_empty() {
-        ui.label(RichText::new("—").color(Color32::from_gray(110)));
+        ui.label(RichText::new("—").weak());
     } else {
         match parse_action(current) {
             Ok(_) => {
-                ui.label(RichText::new("✓").color(Color32::from_rgb(90, 215, 130)));
+                ui.label(RichText::new("✓").color(Color32::from_rgb(65, 195, 115)));
             }
             Err(err) => {
-                ui.label(RichText::new("✗").color(Color32::from_rgb(245, 100, 100)))
+                ui.label(RichText::new("✗").color(Color32::from_rgb(235, 80, 80)))
                     .on_hover_text(err);
             }
         }
@@ -1191,12 +1458,12 @@ impl StickModeChoice {
         }
     }
 
-    fn label(self) -> &'static str {
+    fn label(self, t: &'static Strings) -> &'static str {
         match self {
-            Self::None => "停用 (None)",
-            Self::Keys => "鍵盤方向 (Keys)",
-            Self::Mouse => "滑鼠移動 (Mouse)",
-            Self::Scroll => "滑鼠滾輪 (Scroll)",
+            Self::None => t.mode_none,
+            Self::Keys => t.mode_keys,
+            Self::Mouse => t.mode_mouse,
+            Self::Scroll => t.mode_scroll,
         }
     }
 }
@@ -1204,6 +1471,7 @@ impl StickModeChoice {
 #[allow(clippy::too_many_arguments)]
 fn render_stick_editor(
     ui: &mut egui::Ui,
+    locale: Locale,
     id_prefix: &str,
     is_left_stick: bool,
     title: &str,
@@ -1217,6 +1485,7 @@ fn render_stick_editor(
     pending_manual_toggle: &mut Option<CaptureTarget>,
     cancel_rect: &mut Option<egui::Rect>,
 ) {
+    let t = locale.text();
     egui::Frame::group(ui.style())
         .inner_margin(12.0)
         .corner_radius(CornerRadius::same(6))
@@ -1232,7 +1501,6 @@ fn render_stick_editor(
                 | StickConfig::Scroll { deadzone, .. } => deadzone.unwrap_or(default_dz),
             };
 
-            // Live stick visualizer
             ui.horizontal(|ui| {
                 draw_stick_visualizer(ui, live_pos, effective_dz);
                 ui.vertical(|ui| {
@@ -1247,11 +1515,11 @@ fn render_stick_editor(
                             .small(),
                     );
                     ui.add_space(4.0);
-                    ui.label("模式：");
+                    ui.label(t.label_mode);
                     let mut mode = StickModeChoice::from_config(stick);
                     let prev_mode = mode;
                     egui::ComboBox::from_id_salt(format!("{id_prefix}_mode"))
-                        .selected_text(mode.label())
+                        .selected_text(mode.label(t))
                         .show_ui(ui, |ui| {
                             for choice in [
                                 StickModeChoice::Keys,
@@ -1259,7 +1527,7 @@ fn render_stick_editor(
                                 StickModeChoice::Scroll,
                                 StickModeChoice::None,
                             ] {
-                                ui.selectable_value(&mut mode, choice, choice.label());
+                                ui.selectable_value(&mut mode, choice, choice.label(t));
                             }
                         });
                     if mode != prev_mode {
@@ -1296,9 +1564,7 @@ fn render_stick_editor(
 
             match stick {
                 StickConfig::None => {
-                    ui.label(
-                        RichText::new("此搖桿目前已停用。").color(Color32::from_gray(150)),
-                    );
+                    ui.label(RichText::new(t.stick_disabled_hint).weak());
                 }
                 StickConfig::Keys {
                     deadzone,
@@ -1307,7 +1573,7 @@ fn render_stick_editor(
                     left,
                     right,
                 } => {
-                    render_optional_deadzone(ui, deadzone, default_dz);
+                    render_optional_deadzone(ui, locale, deadzone, default_dz);
                     ui.add_space(4.0);
                     egui::Grid::new(format!("{id_prefix}_keys_grid"))
                         .num_columns(4)
@@ -1315,7 +1581,8 @@ fn render_stick_editor(
                         .show(ui, |ui| {
                             render_direction_input(
                                 ui,
-                                "上 (Up)：",
+                                t,
+                                t.dir_up,
                                 CaptureTarget::StickDir {
                                     left: is_left_stick,
                                     dir: StickDir::Up,
@@ -1330,7 +1597,8 @@ fn render_stick_editor(
                             );
                             render_direction_input(
                                 ui,
-                                "下 (Down)：",
+                                t,
+                                t.dir_down,
                                 CaptureTarget::StickDir {
                                     left: is_left_stick,
                                     dir: StickDir::Down,
@@ -1345,7 +1613,8 @@ fn render_stick_editor(
                             );
                             render_direction_input(
                                 ui,
-                                "左 (Left)：",
+                                t,
+                                t.dir_left,
                                 CaptureTarget::StickDir {
                                     left: is_left_stick,
                                     dir: StickDir::Left,
@@ -1360,7 +1629,8 @@ fn render_stick_editor(
                             );
                             render_direction_input(
                                 ui,
-                                "右 (Right)：",
+                                t,
+                                t.dir_right,
                                 CaptureTarget::StickDir {
                                     left: is_left_stick,
                                     dir: StickDir::Right,
@@ -1382,10 +1652,10 @@ fn render_stick_editor(
                     invert_x,
                     invert_y,
                 } => {
-                    render_optional_deadzone(ui, deadzone, default_dz);
+                    render_optional_deadzone(ui, locale, deadzone, default_dz);
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui.label("靈敏度：");
+                        ui.label(t.label_sensitivity);
                         ui.add(
                             egui::Slider::new(sensitivity, 100.0..=3000.0)
                                 .suffix(" px/s")
@@ -1393,12 +1663,12 @@ fn render_stick_editor(
                         );
                     });
                     ui.horizontal(|ui| {
-                        ui.label("響應曲線：");
+                        ui.label(t.label_curve);
                         ui.add(egui::Slider::new(curve, 1.0..=3.0).fixed_decimals(2));
                     });
                     ui.horizontal(|ui| {
-                        ui.checkbox(invert_x, "反轉 X 軸");
-                        ui.checkbox(invert_y, "反轉 Y 軸");
+                        ui.checkbox(invert_x, t.checkbox_invert_x);
+                        ui.checkbox(invert_y, t.checkbox_invert_y);
                     });
                 }
                 StickConfig::Scroll {
@@ -1407,10 +1677,10 @@ fn render_stick_editor(
                     invert_x,
                     invert_y,
                 } => {
-                    render_optional_deadzone(ui, deadzone, default_dz);
+                    render_optional_deadzone(ui, locale, deadzone, default_dz);
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui.label("滾動速度：");
+                        ui.label(t.label_scroll_speed);
                         ui.add(
                             egui::Slider::new(speed, 1.0..=60.0)
                                 .suffix(" /s")
@@ -1418,18 +1688,27 @@ fn render_stick_editor(
                         );
                     });
                     ui.horizontal(|ui| {
-                        ui.checkbox(invert_x, "反轉水平");
-                        ui.checkbox(invert_y, "反轉垂直");
+                        ui.checkbox(invert_x, t.checkbox_invert_h);
+                        ui.checkbox(invert_y, t.checkbox_invert_v);
                     });
                 }
             }
         });
 }
 
-fn render_optional_deadzone(ui: &mut egui::Ui, deadzone: &mut Option<f32>, default_dz: f32) {
+fn render_optional_deadzone(
+    ui: &mut egui::Ui,
+    locale: Locale,
+    deadzone: &mut Option<f32>,
+    default_dz: f32,
+) {
+    let t = locale.text();
     let mut custom = deadzone.is_some();
     ui.horizontal(|ui| {
-        if ui.checkbox(&mut custom, "自訂死區").changed() {
+        if ui
+            .checkbox(&mut custom, t.checkbox_custom_deadzone)
+            .changed()
+        {
             if custom {
                 *deadzone = Some(default_dz);
             } else {
@@ -1440,9 +1719,9 @@ fn render_optional_deadzone(ui: &mut egui::Ui, deadzone: &mut Option<f32>, defau
             ui.add(egui::Slider::new(dz, 0.0..=0.5).fixed_decimals(2));
         } else {
             ui.label(
-                RichText::new(format!("使用全域預設 ({default_dz:.2})"))
+                RichText::new(t.using_global_deadzone(locale, default_dz))
                     .small()
-                    .color(Color32::from_gray(150)),
+                    .weak(),
             );
         }
     });
@@ -1451,6 +1730,7 @@ fn render_optional_deadzone(ui: &mut egui::Ui, deadzone: &mut Option<f32>, defau
 #[allow(clippy::too_many_arguments)]
 fn render_direction_input(
     ui: &mut egui::Ui,
+    t: &'static Strings,
     label: &str,
     target: CaptureTarget,
     slot: &mut Option<String>,
@@ -1467,15 +1747,19 @@ fn render_direction_input(
     let is_this_manual = active_manual == Some(&target);
 
     if is_this_capturing {
-        let btn = egui::Button::new(RichText::new("請按下按鍵...").color(Color32::WHITE).strong())
-            .fill(Color32::from_rgb(35, 95, 165))
-            .stroke(Stroke::new(1.5, Color32::from_rgb(110, 195, 255)));
+        let btn = egui::Button::new(
+            RichText::new(t.capture_prompt_short)
+                .color(Color32::WHITE)
+                .strong(),
+        )
+        .fill(Color32::from_rgb(35, 95, 165))
+        .stroke(Stroke::new(1.5, Color32::from_rgb(110, 195, 255)));
         ui.add_sized([155.0, 24.0], btn);
     } else if is_this_manual {
         let mut text = current.clone();
         let resp = ui.add_sized(
             [155.0, 24.0],
-            egui::TextEdit::singleline(&mut text).hint_text("未綁定"),
+            egui::TextEdit::singleline(&mut text).hint_text(t.manual_input_hint),
         );
         if resp.changed() {
             if text.trim().is_empty() {
@@ -1489,18 +1773,16 @@ fn render_direction_input(
         }
     } else {
         let display = if current.is_empty() {
-            RichText::new("點擊設定...").color(Color32::from_gray(120))
+            RichText::new(t.click_to_bind_short).weak()
         } else {
-            RichText::new(&current)
-                .monospace()
-                .color(Color32::from_gray(235))
+            RichText::new(&current).monospace()
         };
         let btn = egui::Button::new(display)
-            .fill(Color32::from_gray(32))
-            .stroke(Stroke::new(1.0, Color32::from_gray(68)));
+            .fill(ui.visuals().extreme_bg_color)
+            .stroke(ui.visuals().widgets.inactive.bg_stroke);
         if ui
             .add_sized([155.0, 24.0], btn)
-            .on_hover_text("點擊後直接按下鍵盤、滑鼠或滾輪進行綁定")
+            .on_hover_text(t.click_to_bind_tooltip)
             .clicked()
         {
             *pending_start_capture = Some(target.clone());
@@ -1508,14 +1790,14 @@ fn render_direction_input(
     }
 
     if is_this_capturing {
-        let resp = ui.button("取消");
+        let resp = ui.button(t.btn_cancel);
         *cancel_rect = Some(resp.rect);
         if resp.clicked() {
             *pending_cancel_capture = true;
         }
     } else if ui
-        .button(if is_this_manual { "完成" } else { "✎" })
-        .on_hover_text("手動輸入文字")
+        .button(if is_this_manual { t.btn_done } else { "✎" })
+        .on_hover_text(t.tooltip_manual_edit)
         .clicked()
     {
         *pending_manual_toggle = Some(target);
@@ -1533,44 +1815,59 @@ fn draw_stick_visualizer(ui: &mut egui::Ui, pos: (f32, f32), deadzone: f32) {
 
     let center = rect.center();
     let radius = rect.width() * 0.44;
+    let dark = ui.visuals().dark_mode;
 
-    // Outer background & ring
-    painter.circle_filled(center, radius, Color32::from_gray(28));
-    painter.circle_stroke(center, radius, Stroke::new(1.5, Color32::from_gray(95)));
+    let bg = if dark {
+        Color32::from_gray(28)
+    } else {
+        Color32::from_gray(235)
+    };
+    let ring = if dark {
+        Color32::from_gray(95)
+    } else {
+        Color32::from_gray(155)
+    };
+    let cross = if dark {
+        Color32::from_gray(50)
+    } else {
+        Color32::from_gray(205)
+    };
 
-    // Crosshair
+    painter.circle_filled(center, radius, bg);
+    painter.circle_stroke(center, radius, Stroke::new(1.5, ring));
+
     painter.line_segment(
         [
             Pos2::new(center.x - radius, center.y),
             Pos2::new(center.x + radius, center.y),
         ],
-        Stroke::new(1.0, Color32::from_gray(50)),
+        Stroke::new(1.0, cross),
     );
     painter.line_segment(
         [
             Pos2::new(center.x, center.y - radius),
             Pos2::new(center.x, center.y + radius),
         ],
-        Stroke::new(1.0, Color32::from_gray(50)),
+        Stroke::new(1.0, cross),
     );
 
-    // Deadzone ring
     let dz_r = radius * deadzone.clamp(0.0, 0.99);
     painter.circle_stroke(
         center,
         dz_r,
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(245, 190, 90, 140)),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(235, 165, 50, 160)),
     );
 
-    // Live stick dot (invert Y for screen coordinates)
     let mag = (pos.0 * pos.0 + pos.1 * pos.1).sqrt();
     let clamped_x = pos.0.clamp(-1.0, 1.0);
     let clamped_y = pos.1.clamp(-1.0, 1.0);
     let dot = Pos2::new(center.x + clamped_x * radius, center.y - clamped_y * radius);
     let dot_color = if mag > deadzone {
-        Color32::from_rgb(90, 225, 255)
-    } else {
+        Color32::from_rgb(55, 185, 240)
+    } else if dark {
         Color32::from_gray(165)
+    } else {
+        Color32::from_gray(100)
     };
     painter.circle_filled(dot, 5.0, dot_color);
 }
