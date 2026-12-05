@@ -150,6 +150,8 @@ pub struct Strings {
     pub pref_auto_start_desc: &'static str,
     pub pref_side_wheel: &'static str,
     pub pref_side_wheel_desc: &'static str,
+    pub pref_app_config_path: &'static str,
+    pub pref_btn_reset: &'static str,
     pub pref_save_hint: &'static str,
 
     // About tab
@@ -274,7 +276,7 @@ static ZH_CN: Strings = Strings {
     btn_pause: "⏸ 暂停映射",
     btn_start: "▶ 开始映射",
 
-    label_config_file: "配置文件：",
+    label_config_file: "按键配置：",
     btn_load: "加载",
     btn_apply: "应用",
     btn_save_apply: "保存并应用",
@@ -374,7 +376,9 @@ static ZH_CN: Strings = Strings {
     pref_auto_start_desc: "启动 petit 时自动开始映射",
     pref_side_wheel: "侧滚轮适配：",
     pref_side_wheel_desc: "允许使用鼠标横向侧滚轮上下滚动界面",
-    pref_save_hint: "提示：点击上方“保存并应用”会将偏好设置一并写入 TOML 配置文件的 [ui] 段。",
+    pref_app_config_path: "应用配置文件：",
+    pref_btn_reset: "恢复默认偏好",
+    pref_save_hint: "偏好设置独立保存在应用配置文件中（修改后自动保存），不会混入按键映射 TOML。",
 
     about_tagline: "轻量、快速、基于 TOML 配置的手柄到键鼠映射工具。",
     about_version: "版本",
@@ -409,7 +413,7 @@ static JA_JP: Strings = Strings {
     btn_pause: "⏸ 一時停止",
     btn_start: "▶ 開始",
 
-    label_config_file: "設定ファイル：",
+    label_config_file: "キー設定：",
     btn_load: "読み込み",
     btn_apply: "適用",
     btn_save_apply: "保存して適用",
@@ -509,7 +513,9 @@ static JA_JP: Strings = Strings {
     pref_auto_start_desc: "petit の起動時に自動でマッピングを開始する",
     pref_side_wheel: "サイドホイール対応：",
     pref_side_wheel_desc: "マウスの横スクロールホイールで画面を縦スクロールする",
-    pref_save_hint: "ヒント：上部の「保存して適用」を押すと、環境設定も TOML の [ui] セクションに保存されます。",
+    pref_app_config_path: "アプリ設定ファイル：",
+    pref_btn_reset: "環境設定をリセット",
+    pref_save_hint: "環境設定はキー設定 TOML とは別にアプリ設定ファイルへ自動保存されます。",
 
     about_tagline: "軽量・高速な TOML 設定ベースのゲームパッド→キーボード＆マウスマッパー。",
     about_version: "バージョン",
@@ -544,7 +550,7 @@ static EN_US: Strings = Strings {
     btn_pause: "⏸ Pause",
     btn_start: "▶ Start",
 
-    label_config_file: "Config:",
+    label_config_file: "Keymap:",
     btn_load: "Load",
     btn_apply: "Apply",
     btn_save_apply: "Save & Apply",
@@ -644,7 +650,9 @@ static EN_US: Strings = Strings {
     pref_auto_start_desc: "Start gamepad mapping automatically when petit opens",
     pref_side_wheel: "Side scroll wheel:",
     pref_side_wheel_desc: "Scroll GUI panels vertically using a horizontal thumb wheel",
-    pref_save_hint: "Tip: Click \"Save & Apply\" above to persist preferences in the [ui] section of your TOML file.",
+    pref_app_config_path: "App config file:",
+    pref_btn_reset: "Reset Preferences",
+    pref_save_hint: "Preferences are auto-saved separately in the app config file and kept out of keymap TOML files.",
 
     about_tagline: "A lightweight, fast, TOML-configured gamepad to keyboard & mouse mapper.",
     about_version: "Version",

@@ -7,7 +7,7 @@ use eframe::egui::{
 };
 
 use crate::config::{
-    BUTTON_SPECS, Config, RawConfig, StickConfig, ThemePreference, parse_action,
+    AppConfig, BUTTON_SPECS, Config, RawConfig, StickConfig, ThemePreference, parse_action,
 };
 use crate::engine::{EngineStatus, MapperEngine};
 use crate::i18n::{Locale, Strings};
@@ -79,52 +79,61 @@ fn quick_actions(t: &'static Strings) -> [(&'static str, &'static str); 19] {
     ]
 }
 
-pub fn run_gui(config_path: PathBuf, debug: bool) -> Result<(), String> {
-    let path_display = config_path.display().to_string();
-    let (mut raw_config, startup_notice) = if config_path.exists() {
-        match RawConfig::from_file(&config_path) {
-            Ok(cfg) => {
-                let loc = cfg.ui.language;
-                let msg = loc.text().notice_loaded(loc, &path_display);
-                (
-                    cfg,
-                    Some(Notice {
-                        kind: NoticeKind::Info,
-                        text: msg,
-                    }),
-                )
-            }
-            Err(e) => {
-                let cfg = RawConfig::recommended();
-                let loc = cfg.ui.language;
-                let msg = loc.text().notice_load_fallback(loc, &e.to_string());
-                (
-                    cfg,
-                    Some(Notice {
-                        kind: NoticeKind::Error,
-                        text: msg,
-                    }),
-                )
-            }
+pub fn run_gui(cli_keymap_path: Option<PathBuf>, debug: bool) -> Result<(), String> {
+    let app_config_path = AppConfig::default_path();
+    let (app_config, app_cfg_warn) = AppConfig::load_or_default(&app_config_path);
+    let loc = app_config.language;
+
+    let keymap_path = cli_keymap_path
+        .or_else(|| {
+            app_config
+                .last_keymap_path
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(|| PathBuf::from("config.toml"));
+
+    let path_display = keymap_path.display().to_string();
+    let (mut raw_config, mut startup_notice) = if keymap_path.exists() {
+        match RawConfig::from_file(&keymap_path) {
+            Ok(cfg) => (
+                cfg,
+                Some(Notice {
+                    kind: NoticeKind::Info,
+                    text: loc.text().notice_loaded(loc, &path_display),
+                }),
+            ),
+            Err(e) => (
+                RawConfig::recommended(),
+                Some(Notice {
+                    kind: NoticeKind::Error,
+                    text: loc.text().notice_load_fallback(loc, &e.to_string()),
+                }),
+            ),
         }
     } else {
-        let cfg = RawConfig::recommended();
-        let loc = cfg.ui.language;
-        let msg = loc.text().notice_missing_default(loc, &path_display);
         (
-            cfg,
+            RawConfig::recommended(),
             Some(Notice {
                 kind: NoticeKind::Info,
-                text: msg,
+                text: loc.text().notice_missing_default(loc, &path_display),
             }),
         )
     };
+
+    if let Some(warn) = app_cfg_warn {
+        startup_notice = Some(Notice {
+            kind: NoticeKind::Error,
+            text: warn,
+        });
+    }
 
     if debug {
         raw_config.general.log_events = true;
     }
 
-    let auto_start = raw_config.ui.auto_start_mapping;
+    let auto_start = app_config.auto_start_mapping;
     let validated = Config::try_from_raw(raw_config.clone())
         .unwrap_or_else(|_| Config::try_from_raw(RawConfig::recommended()).expect("default valid"));
 
@@ -143,11 +152,13 @@ pub fn run_gui(config_path: PathBuf, debug: bool) -> Result<(), String> {
         options,
         Box::new(move |cc| {
             configure_fonts(&cc.egui_ctx);
-            apply_theme_and_scale(&cc.egui_ctx, raw_config.ui.theme, raw_config.ui.ui_scale);
-            let initial_theme = raw_config.ui.theme;
-            let initial_scale = raw_config.ui.ui_scale;
+            apply_theme_and_scale(&cc.egui_ctx, app_config.theme, app_config.ui_scale);
+            let initial_theme = app_config.theme;
+            let initial_scale = app_config.ui_scale;
             Ok(Box::new(PetitApp {
-                config_path_text: config_path.to_string_lossy().to_string(),
+                app_config_path,
+                app_config,
+                config_path_text: keymap_path.to_string_lossy().to_string(),
                 raw: raw_config.clone(),
                 saved_raw: raw_config,
                 engine,
@@ -239,6 +250,8 @@ fn apply_theme_and_scale(ctx: &egui::Context, theme: ThemePreference, ui_scale: 
 }
 
 struct PetitApp {
+    app_config_path: PathBuf,
+    app_config: AppConfig,
     config_path_text: String,
     raw: RawConfig,
     saved_raw: RawConfig,
@@ -254,11 +267,21 @@ struct PetitApp {
 
 impl PetitApp {
     fn locale(&self) -> Locale {
-        self.raw.ui.language
+        self.app_config.language
     }
 
     fn t(&self) -> &'static Strings {
-        self.raw.ui.language.text()
+        self.app_config.language.text()
+    }
+
+    fn save_app_config(&mut self) {
+        if let Err(e) = self.app_config.save_to_file(&self.app_config_path) {
+            let loc = self.locale();
+            self.notice = Some(Notice {
+                kind: NoticeKind::Error,
+                text: loc.text().notice_save_error(loc, &e.to_string()),
+            });
+        }
     }
 
     fn is_dirty(&self) -> bool {
@@ -463,6 +486,8 @@ impl PetitApp {
             }
             self.saved_raw = self.raw.clone();
             self.engine.reload_config(validated);
+            self.app_config.last_keymap_path = Some(path.to_string_lossy().to_string());
+            self.save_app_config();
             self.notice = Some(Notice {
                 kind: NoticeKind::Success,
                 text: t.notice_saved_applied(loc, &path.display().to_string()),
@@ -482,11 +507,13 @@ impl PetitApp {
         match RawConfig::from_file(&path) {
             Ok(loaded) => match Config::try_from_raw(loaded.clone()) {
                 Ok(validated) => {
-                    let loc = loaded.ui.language;
+                    let loc = self.locale();
                     let t = loc.text();
                     self.raw = loaded.clone();
                     self.saved_raw = loaded;
                     self.engine.reload_config(validated);
+                    self.app_config.last_keymap_path = Some(path.to_string_lossy().to_string());
+                    self.save_app_config();
                     self.notice = Some(Notice {
                         kind: NoticeKind::Success,
                         text: t.notice_reloaded(loc, &path.display().to_string()),
@@ -512,9 +539,7 @@ impl PetitApp {
 
     fn reset_default(&mut self) {
         self.finish_capture(None);
-        let keep_ui = self.raw.ui.clone();
         self.raw = RawConfig::recommended();
-        self.raw.ui = keep_ui;
         let t = self.t();
         self.notice = Some(Notice {
             kind: NoticeKind::Info,
@@ -668,7 +693,7 @@ impl PetitApp {
             ("Menu & Sticks", t.group_menu_sticks),
         ];
 
-        let side_scroll_on = self.raw.ui.side_wheel_scroll && self.capture.is_none();
+        let side_scroll_on = self.app_config.side_wheel_scroll && self.capture.is_none();
         let presets = quick_actions(t);
         let dark = ui.visuals().dark_mode;
 
@@ -812,7 +837,7 @@ impl PetitApp {
         let loc = self.locale();
         let t = loc.text();
         let default_dz = self.raw.general.deadzone;
-        let side_scroll_on = self.raw.ui.side_wheel_scroll && self.capture.is_none();
+        let side_scroll_on = self.app_config.side_wheel_scroll && self.capture.is_none();
         let wide = ui.available_width() >= 680.0;
 
         let mut pending_start_capture: Option<CaptureTarget> = None;
@@ -916,7 +941,7 @@ impl PetitApp {
 
     fn render_general_tab(&mut self, ui: &mut egui::Ui, status: &EngineStatus) {
         let t = self.t();
-        let side_scroll_on = self.raw.ui.side_wheel_scroll && self.capture.is_none();
+        let side_scroll_on = self.app_config.side_wheel_scroll && self.capture.is_none();
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -1046,7 +1071,7 @@ impl PetitApp {
         });
         ui.add_space(6.0);
 
-        let side_scroll_on = self.raw.ui.side_wheel_scroll && self.capture.is_none();
+        let side_scroll_on = self.app_config.side_wheel_scroll && self.capture.is_none();
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -1064,7 +1089,8 @@ impl PetitApp {
 
     fn render_preferences_tab(&mut self, ui: &mut egui::Ui) {
         let t = self.t();
-        let side_scroll_on = self.raw.ui.side_wheel_scroll && self.capture.is_none();
+        let side_scroll_on = self.app_config.side_wheel_scroll && self.capture.is_none();
+        let prev_app_cfg = self.app_config.clone();
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -1086,11 +1112,11 @@ impl PetitApp {
                             .show(ui, |ui| {
                                 ui.label(t.pref_language);
                                 egui::ComboBox::from_id_salt("pref_language_combo")
-                                    .selected_text(self.raw.ui.language.display_name())
+                                    .selected_text(self.app_config.language.display_name())
                                     .show_ui(ui, |ui| {
                                         for loc in Locale::ALL {
                                             ui.selectable_value(
-                                                &mut self.raw.ui.language,
+                                                &mut self.app_config.language,
                                                 loc,
                                                 loc.display_name(),
                                             );
@@ -1101,12 +1127,12 @@ impl PetitApp {
                                 ui.label(t.pref_theme);
                                 ui.horizontal(|ui| {
                                     ui.selectable_value(
-                                        &mut self.raw.ui.theme,
+                                        &mut self.app_config.theme,
                                         ThemePreference::Dark,
                                         t.theme_dark,
                                     );
                                     ui.selectable_value(
-                                        &mut self.raw.ui.theme,
+                                        &mut self.app_config.theme,
                                         ThemePreference::Light,
                                         t.theme_light,
                                     );
@@ -1116,43 +1142,68 @@ impl PetitApp {
                                 ui.label(t.pref_ui_scale);
                                 ui.horizontal(|ui| {
                                     ui.add(
-                                        egui::Slider::new(&mut self.raw.ui.ui_scale, 0.85..=1.50)
-                                            .fixed_decimals(2)
-                                            .suffix("x"),
+                                        egui::Slider::new(
+                                            &mut self.app_config.ui_scale,
+                                            0.85..=1.50,
+                                        )
+                                        .fixed_decimals(2)
+                                        .suffix("x"),
                                     );
-                                    if (self.raw.ui.ui_scale - 1.0).abs() > 0.01
+                                    if (self.app_config.ui_scale - 1.0).abs() > 0.01
                                         && ui.button("1.00x").clicked()
                                     {
-                                        self.raw.ui.ui_scale = 1.0;
+                                        self.app_config.ui_scale = 1.0;
                                     }
                                 });
                                 ui.end_row();
 
                                 ui.label(t.pref_auto_start);
                                 ui.checkbox(
-                                    &mut self.raw.ui.auto_start_mapping,
+                                    &mut self.app_config.auto_start_mapping,
                                     t.pref_auto_start_desc,
                                 );
                                 ui.end_row();
 
                                 ui.label(t.pref_side_wheel);
                                 ui.checkbox(
-                                    &mut self.raw.ui.side_wheel_scroll,
+                                    &mut self.app_config.side_wheel_scroll,
                                     t.pref_side_wheel_desc,
                                 );
                                 ui.end_row();
+
+                                ui.label(t.pref_app_config_path);
+                                ui.label(
+                                    RichText::new(self.app_config_path.display().to_string())
+                                        .monospace()
+                                        .small()
+                                        .weak(),
+                                );
+                                ui.end_row();
                             });
+
+                        ui.add_space(10.0);
+                        if ui.button(t.pref_btn_reset).clicked() {
+                            let last_path = self.app_config.last_keymap_path.clone();
+                            self.app_config = AppConfig {
+                                last_keymap_path: last_path,
+                                ..Default::default()
+                            };
+                        }
                     });
 
                 ui.add_space(10.0);
                 ui.label(RichText::new(t.pref_save_hint).small().weak());
             });
+
+        if self.app_config != prev_app_cfg {
+            self.save_app_config();
+        }
     }
 
     fn render_about_tab(&mut self, ui: &mut egui::Ui) {
         let t = self.t();
         let dark = ui.visuals().dark_mode;
-        let side_scroll_on = self.raw.ui.side_wheel_scroll && self.capture.is_none();
+        let side_scroll_on = self.app_config.side_wheel_scroll && self.capture.is_none();
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -1245,12 +1296,12 @@ impl PetitApp {
 impl eframe::App for PetitApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // Apply live theme or UI scale changes immediately
-        if self.applied_theme != self.raw.ui.theme
-            || (self.applied_scale - self.raw.ui.ui_scale).abs() > 0.001
+        if self.applied_theme != self.app_config.theme
+            || (self.applied_scale - self.app_config.ui_scale).abs() > 0.001
         {
-            apply_theme_and_scale(ui.ctx(), self.raw.ui.theme, self.raw.ui.ui_scale);
-            self.applied_theme = self.raw.ui.theme;
-            self.applied_scale = self.raw.ui.ui_scale;
+            apply_theme_and_scale(ui.ctx(), self.app_config.theme, self.app_config.ui_scale);
+            self.applied_theme = self.app_config.theme;
+            self.applied_scale = self.app_config.ui_scale;
         }
 
         // Process active shortcut capture before rendering widgets

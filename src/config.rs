@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
+use std::env;
 use std::fmt;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gilrs::Button as GamepadButton;
 use serde::{Deserialize, Serialize};
@@ -33,28 +34,106 @@ pub const BUTTON_SPECS: &[(&str, &str, &str)] = &[
     ("Mode", "Guide / Home", "Menu & Sticks"),
 ];
 
-/// Top-level TOML configuration for petit.
+/// Application-level preferences stored separately from keymap profiles (e.g. `%APPDATA%/petit/app.toml`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct RawConfig {
-    pub ui: UiConfig,
-    pub general: GeneralConfig,
-    pub triggers: TriggerConfig,
-    pub left_stick: StickConfig,
-    pub right_stick: StickConfig,
-    pub buttons: BTreeMap<String, String>,
+pub struct AppConfig {
+    pub language: Locale,
+    pub theme: ThemePreference,
+    pub ui_scale: f32,
+    pub auto_start_mapping: bool,
+    pub side_wheel_scroll: bool,
+    /// Last keymap TOML file loaded/saved in the GUI.
+    pub last_keymap_path: Option<String>,
 }
 
-impl Default for RawConfig {
+impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            ui: UiConfig::default(),
-            general: GeneralConfig::default(),
-            triggers: TriggerConfig::default(),
-            left_stick: StickConfig::default(),
-            right_stick: StickConfig::default(),
-            buttons: BTreeMap::new(),
+            language: Locale::ZhCn,
+            theme: ThemePreference::Dark,
+            ui_scale: 1.0,
+            auto_start_mapping: true,
+            side_wheel_scroll: true,
+            last_keymap_path: None,
         }
+    }
+}
+
+impl AppConfig {
+    /// Returns the OS-appropriate path for application preferences (`app.toml`).
+    pub fn default_path() -> PathBuf {
+        #[cfg(target_os = "windows")]
+        if let Ok(appdata) = env::var("APPDATA") {
+            if !appdata.trim().is_empty() {
+                return PathBuf::from(appdata).join("petit").join("app.toml");
+            }
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
+                if !xdg.trim().is_empty() {
+                    return PathBuf::from(xdg).join("petit").join("app.toml");
+                }
+            }
+            if let Ok(home) = env::var("HOME") {
+                if !home.trim().is_empty() {
+                    return PathBuf::from(home)
+                        .join(".config")
+                        .join("petit")
+                        .join("app.toml");
+                }
+            }
+        }
+
+        PathBuf::from("petit.app.toml")
+    }
+
+    pub fn load_or_default(path: &Path) -> (Self, Option<String>) {
+        if !path.exists() {
+            return (Self::default(), None);
+        }
+        match fs::read_to_string(path) {
+            Ok(content) => match toml::from_str::<Self>(&content) {
+                Ok(cfg) => (cfg, None),
+                Err(e) => (
+                    Self::default(),
+                    Some(format!(
+                        "Failed to parse app config '{}': {e}",
+                        path.display()
+                    )),
+                ),
+            },
+            Err(e) => (
+                Self::default(),
+                Some(format!(
+                    "Failed to read app config '{}': {e}",
+                    path.display()
+                )),
+            ),
+        }
+    }
+
+    pub fn save_to_file(&self, path: &Path) -> Result<(), ConfigError> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| {
+                    ConfigError(format!(
+                        "Failed to create config directory '{}': {e}",
+                        parent.display()
+                    ))
+                })?;
+            }
+        }
+        let content = toml::to_string_pretty(self)
+            .map_err(|e| ConfigError(format!("Failed to serialize app config: {e}")))?;
+        fs::write(path, content).map_err(|e| {
+            ConfigError(format!(
+                "Failed to write app config '{}': {e}",
+                path.display()
+            ))
+        })
     }
 }
 
@@ -66,24 +145,25 @@ pub enum ThemePreference {
     Light,
 }
 
+/// Keymap profile TOML configuration (pure gamepad -> keyboard/mouse mapping, no app UI settings).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct UiConfig {
-    pub language: Locale,
-    pub theme: ThemePreference,
-    pub ui_scale: f32,
-    pub auto_start_mapping: bool,
-    pub side_wheel_scroll: bool,
+pub struct RawConfig {
+    pub general: GeneralConfig,
+    pub triggers: TriggerConfig,
+    pub left_stick: StickConfig,
+    pub right_stick: StickConfig,
+    pub buttons: BTreeMap<String, String>,
 }
 
-impl Default for UiConfig {
+impl Default for RawConfig {
     fn default() -> Self {
         Self {
-            language: Locale::ZhCn,
-            theme: ThemePreference::Dark,
-            ui_scale: 1.0,
-            auto_start_mapping: true,
-            side_wheel_scroll: true,
+            general: GeneralConfig::default(),
+            triggers: TriggerConfig::default(),
+            left_stick: StickConfig::default(),
+            right_stick: StickConfig::default(),
+            buttons: BTreeMap::new(),
         }
     }
 }
@@ -778,9 +858,25 @@ mod tests {
     fn roundtrip_serialize_raw_config() {
         let raw = RawConfig::recommended();
         let serialized = raw.to_toml_string().expect("serialize");
+        assert!(!serialized.contains("[ui]"));
         let parsed = RawConfig::from_toml_str(&serialized).expect("re-parse");
         assert_eq!(raw, parsed);
         Config::try_from_raw(parsed).expect("validate roundtrip");
+    }
+
+    #[test]
+    fn roundtrip_serialize_app_config() {
+        let app = AppConfig {
+            language: Locale::JaJp,
+            theme: ThemePreference::Light,
+            ui_scale: 1.25,
+            auto_start_mapping: false,
+            side_wheel_scroll: true,
+            last_keymap_path: Some("my_game.toml".to_string()),
+        };
+        let serialized = toml::to_string_pretty(&app).expect("serialize app config");
+        let parsed: AppConfig = toml::from_str(&serialized).expect("parse app config");
+        assert_eq!(app, parsed);
     }
 
     #[test]

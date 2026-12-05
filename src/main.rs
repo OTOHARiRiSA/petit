@@ -20,7 +20,7 @@ use crate::mapper::Mapper;
 
 enum CliCommand {
     Gui {
-        config_path: PathBuf,
+        config_path: Option<PathBuf>,
         debug: bool,
     },
     Headless {
@@ -78,21 +78,19 @@ fn parse_args() -> Result<CliCommand, String> {
         return Ok(CliCommand::List);
     }
 
-    let path = config_path.unwrap_or_else(|| PathBuf::from("config.toml"));
     if init {
+        let path = config_path.unwrap_or_else(|| PathBuf::from("config.toml"));
         return Ok(CliCommand::Init { path, force });
     }
 
     if headless {
+        let path = config_path.unwrap_or_else(|| PathBuf::from("config.toml"));
         Ok(CliCommand::Headless {
             config_path: path,
             debug,
         })
     } else {
-        Ok(CliCommand::Gui {
-            config_path: path,
-            debug,
-        })
+        Ok(CliCommand::Gui { config_path, debug })
     }
 }
 
