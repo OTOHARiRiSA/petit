@@ -148,11 +148,17 @@ pub fn run_gui(cli_keymap_path: Option<PathBuf>, debug: bool) -> Result<(), Stri
         app_config.switch_rules.clone(),
     );
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("petit")
+        .with_inner_size([900.0, 680.0])
+        .with_min_inner_size([660.0, 480.0]);
+
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("petit")
-            .with_inner_size([900.0, 680.0])
-            .with_min_inner_size([660.0, 480.0]),
+        viewport,
         ..Default::default()
     };
 
@@ -1731,11 +1737,11 @@ impl PetitApp {
             });
 
         // 2. Compute floating Callout (Coach Mark) placement near spotlight
-        let desired_w: f32 = if step == 1 { 430.0 } else { 370.0 };
+        let desired_w: f32 = if step == 1 { 530.0 } else { 370.0 };
         let card_w = desired_w.min((screen.width() - 32.0).max(260.0));
         let est_card_h = match step {
             0 => 195.0,
-            1 => 275.0,
+            1 => 430.0,
             _ => 155.0,
         };
         let arrow_gap = 34.0;
@@ -1831,20 +1837,10 @@ impl PetitApp {
                             });
                         }
 
-                        // Step 1 default Desktop config cheatsheet table
+                        // Step 1 visual Xbox-style controller diagram for default Desktop layout
                         if step == 1 {
-                            ui.add_space(8.0);
-                            egui::Grid::new("onboarding_default_cfg_grid")
-                                .num_columns(2)
-                                .spacing([14.0, 4.0])
-                                .striped(true)
-                                .show(ui, |ui| {
-                                    for &(pad, action) in t.ob_default_cfg_rows {
-                                        ui.label(RichText::new(pad).strong().small());
-                                        ui.label(RichText::new(action).monospace().small());
-                                        ui.end_row();
-                                    }
-                                });
+                            ui.add_space(6.0);
+                            draw_default_controller_diagram(ui, t);
                         }
 
                         ui.add_space(10.0);
@@ -1972,6 +1968,323 @@ impl eframe::App for PetitApp {
     fn on_exit(&mut self) {
         self.engine.shutdown();
     }
+}
+
+/// Draws the visual Xbox-style controller diagram for the default `Desktop` profile
+/// inside the onboarding coach mark.
+fn draw_default_controller_diagram(ui: &mut egui::Ui, t: &'static Strings) {
+    let dark = ui.visuals().dark_mode;
+    let w = ui.available_width().clamp(320.0, 500.0);
+    let h = w * 0.56;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    let painter = ui.painter_at(rect);
+
+    let pt = |nx: f32, ny: f32| -> Pos2 {
+        Pos2::new(rect.min.x + nx * rect.width(), rect.min.y + ny * rect.height())
+    };
+    let s = rect.width() / 480.0;
+
+    // Theme palette
+    let card_bg = if dark {
+        Color32::from_rgb(24, 26, 30)
+    } else {
+        Color32::from_rgb(242, 244, 248)
+    };
+    let card_border = if dark {
+        Color32::from_gray(58)
+    } else {
+        Color32::from_gray(200)
+    };
+    let shell_stroke = if dark {
+        Color32::from_gray(145)
+    } else {
+        Color32::from_gray(95)
+    };
+    let pill_fill = if dark {
+        Color32::from_rgb(48, 50, 56)
+    } else {
+        Color32::from_rgb(220, 224, 232)
+    };
+    let label_color = if dark {
+        Color32::from_gray(225)
+    } else {
+        Color32::from_gray(35)
+    };
+    let blue_accent = if dark {
+        Color32::from_rgb(100, 155, 220)
+    } else {
+        Color32::from_rgb(45, 115, 200)
+    };
+    let stick_fill = if dark {
+        Color32::from_rgb(50, 68, 92)
+    } else {
+        Color32::from_rgb(195, 215, 240)
+    };
+    let dpad_fill = if dark {
+        Color32::from_gray(155)
+    } else {
+        Color32::from_gray(105)
+    };
+    let callout_gray = if dark {
+        Color32::from_gray(140)
+    } else {
+        Color32::from_gray(110)
+    };
+
+    // Card background
+    painter.rect(
+        rect,
+        CornerRadius::same(8),
+        card_bg,
+        Stroke::new(1.0, card_border),
+        egui::StrokeKind::Inside,
+    );
+
+    // Helper to sample cubic bezier segments into a smooth polyline
+    let sample_cubic = |pts: &mut Vec<Pos2>, p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, steps: usize| {
+        for i in 1..=steps {
+            let u = i as f32 / steps as f32;
+            let inv = 1.0 - u;
+            let x = inv * inv * inv * p0.x
+                + 3.0 * inv * inv * u * p1.x
+                + 3.0 * inv * u * u * p2.x
+                + u * u * u * p3.x;
+            let y = inv * inv * inv * p0.y
+                + 3.0 * inv * inv * u * p1.y
+                + 3.0 * inv * u * u * p2.y
+                + u * u * u * p3.y;
+            pts.push(Pos2::new(x, y));
+        }
+    };
+
+    // LT & RT trigger pills + vertical callouts
+    let draw_trigger = |cx: f32, tag: &str, caption: &str| {
+        let tr = egui::Rect::from_center_size(pt(cx, 0.215), Vec2::new(56.0 * s, 21.0 * s));
+        painter.rect(
+            tr,
+            CornerRadius::same(6),
+            pill_fill,
+            Stroke::new(1.2, shell_stroke),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            tr.center(),
+            egui::Align2::CENTER_CENTER,
+            tag,
+            egui::FontId::proportional(11.5 * s),
+            label_color,
+        );
+        let line_top = pt(cx, 0.125);
+        let line_bot = Pos2::new(tr.center().x, tr.min.y - 1.0);
+        painter.line_segment([line_top, line_bot], Stroke::new(1.3, callout_gray));
+        painter.text(
+            pt(cx, 0.08),
+            egui::Align2::CENTER_CENTER,
+            caption,
+            egui::FontId::proportional(13.0 * s),
+            label_color,
+        );
+    };
+    draw_trigger(0.27, "LT", t.diag_right_click);
+    draw_trigger(0.73, "RT", t.diag_left_click);
+
+    // LB & RB bumper pills
+    for (cx, tag) in [(0.315, "LB"), (0.685, "RB")] {
+        let br = egui::Rect::from_center_size(pt(cx, 0.30), Vec2::new(48.0 * s, 14.0 * s));
+        painter.rect_filled(br, CornerRadius::same(4), pill_fill);
+        painter.text(
+            br.center(),
+            egui::Align2::CENTER_CENTER,
+            tag,
+            egui::FontId::proportional(10.0 * s),
+            label_color,
+        );
+    }
+
+    // Smooth Xbox-style controller contour
+    let mut contour = vec![pt(0.32, 0.295)];
+    contour.push(pt(0.68, 0.295));
+    // Right shoulder + grip outer curve
+    sample_cubic(
+        &mut contour,
+        pt(0.68, 0.295),
+        pt(0.77, 0.295),
+        pt(0.81, 0.40),
+        pt(0.845, 0.67),
+        14,
+    );
+    // Right grip bottom curve
+    sample_cubic(
+        &mut contour,
+        pt(0.845, 0.67),
+        pt(0.86, 0.785),
+        pt(0.765, 0.81),
+        pt(0.715, 0.715),
+        12,
+    );
+    // Bottom center arch
+    contour.push(pt(0.67, 0.645));
+    contour.push(pt(0.33, 0.645));
+    contour.push(pt(0.285, 0.715));
+    // Left grip bottom curve
+    sample_cubic(
+        &mut contour,
+        pt(0.285, 0.715),
+        pt(0.235, 0.81),
+        pt(0.14, 0.785),
+        pt(0.155, 0.67),
+        12,
+    );
+    // Left grip outer curve + shoulder
+    sample_cubic(
+        &mut contour,
+        pt(0.155, 0.67),
+        pt(0.19, 0.40),
+        pt(0.23, 0.295),
+        pt(0.32, 0.295),
+        14,
+    );
+    painter.add(egui::Shape::closed_line(
+        contour,
+        Stroke::new(1.8 * s, shell_stroke),
+    ));
+
+    // Guide (X) button
+    let guide_c = pt(0.50, 0.345);
+    painter.circle(
+        guide_c,
+        12.5 * s,
+        pill_fill,
+        Stroke::new(1.2, shell_stroke),
+    );
+    painter.text(
+        guide_c,
+        egui::Align2::CENTER_CENTER,
+        "X",
+        egui::FontId::proportional(11.5 * s),
+        label_color,
+    );
+
+    // View & Menu small pills
+    for cx in [0.45, 0.55] {
+        let r = egui::Rect::from_center_size(pt(cx, 0.415), Vec2::new(18.0 * s, 8.5 * s));
+        painter.rect_filled(r, CornerRadius::same(4), callout_gray);
+    }
+
+    // Left Stick + blue L-shaped callout to Scroll
+    let ls_c = pt(0.325, 0.45);
+    let stick_r = 24.0 * s;
+    painter.circle(ls_c, stick_r, stick_fill, Stroke::new(2.0 * s, blue_accent));
+    painter.circle_stroke(ls_c, 13.5 * s, Stroke::new(1.3 * s, blue_accent));
+    let ls_top = Pos2::new(ls_c.x, ls_c.y - stick_r);
+    let ls_elbow = Pos2::new(ls_c.x, ls_top.y - 7.0 * s);
+    let ls_left = Pos2::new(pt(0.08, 0.0).x, ls_elbow.y);
+    painter.line_segment([ls_top, ls_elbow], Stroke::new(1.4 * s, blue_accent));
+    painter.line_segment([ls_elbow, ls_left], Stroke::new(1.4 * s, blue_accent));
+    painter.text(
+        Pos2::new(ls_left.x, ls_left.y - 4.0 * s),
+        egui::Align2::LEFT_BOTTOM,
+        t.diag_scroll,
+        egui::FontId::proportional(12.5 * s),
+        blue_accent,
+    );
+
+    // D-Pad (+) + angled gray callout to Arrow Keys
+    let dp_c = pt(0.405, 0.575);
+    let dp_h = egui::Rect::from_center_size(dp_c, Vec2::new(30.0 * s, 10.5 * s));
+    let dp_v = egui::Rect::from_center_size(dp_c, Vec2::new(10.5 * s, 30.0 * s));
+    painter.rect_filled(dp_h, CornerRadius::same(2), dpad_fill);
+    painter.rect_filled(dp_v, CornerRadius::same(2), dpad_fill);
+    let dp_start = Pos2::new(dp_c.x - 2.0 * s, dp_v.max.y);
+    let dp_knee = pt(0.33, 0.835);
+    let dp_end = pt(0.08, 0.835);
+    painter.line_segment([dp_start, dp_knee], Stroke::new(1.2 * s, callout_gray));
+    painter.line_segment([dp_knee, dp_end], Stroke::new(1.2 * s, callout_gray));
+    painter.text(
+        Pos2::new(dp_end.x, dp_end.y + 5.0 * s),
+        egui::Align2::LEFT_TOP,
+        t.diag_dpad,
+        egui::FontId::proportional(12.5 * s),
+        label_color,
+    );
+
+    // Right Stick + blue L-shaped callout to Mouse Move
+    let rs_c = pt(0.585, 0.575);
+    painter.circle(rs_c, stick_r, stick_fill, Stroke::new(2.0 * s, blue_accent));
+    painter.circle_stroke(rs_c, 13.5 * s, Stroke::new(1.3 * s, blue_accent));
+    let rs_bot = Pos2::new(rs_c.x, rs_c.y + stick_r);
+    let rs_elbow = Pos2::new(rs_c.x, pt(0.0, 0.885).y);
+    let rs_right = Pos2::new(pt(0.71, 0.0).x, rs_elbow.y);
+    painter.line_segment([rs_bot, rs_elbow], Stroke::new(1.4 * s, blue_accent));
+    painter.line_segment([rs_elbow, rs_right], Stroke::new(1.4 * s, blue_accent));
+    painter.text(
+        Pos2::new(rs_right.x + 6.0 * s, rs_right.y),
+        egui::Align2::LEFT_CENTER,
+        t.diag_mouse_move,
+        egui::FontId::proportional(12.5 * s),
+        blue_accent,
+    );
+
+    // Face Buttons diamond (Y, X, B, A)
+    let fc = pt(0.705, 0.45);
+    let f_off = 20.0 * s;
+    let f_r = 10.5 * s;
+    let col_a = Color32::from_rgb(85, 190, 125);
+    let col_b = Color32::from_rgb(225, 95, 100);
+    let col_x = Color32::from_rgb(90, 165, 240);
+    let col_y = Color32::from_rgb(225, 180, 65);
+
+    for (dx, dy, ch, col) in [
+        (0.0, -f_off, "Y", col_y),
+        (-f_off, 0.0, "X", col_x),
+        (f_off, 0.0, "B", col_b),
+        (0.0, f_off, "A", col_a),
+    ] {
+        let c = Pos2::new(fc.x + dx, fc.y + dy);
+        let fill = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 38);
+        painter.circle(c, f_r, fill, Stroke::new(1.4 * s, col));
+        painter.text(
+            c,
+            egui::Align2::CENTER_CENTER,
+            ch,
+            egui::FontId::proportional(11.0 * s),
+            col,
+        );
+    }
+
+    // Bottom 2x2 face-button legend + compact extra keys hint
+    ui.add_space(6.0);
+    egui::Grid::new("onboarding_diagram_legend")
+        .num_columns(2)
+        .spacing([28.0, 4.0])
+        .show(ui, |ui| {
+            let draw_badge = |ui: &mut egui::Ui, ch: &str, col: Color32, text: &str| {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                    let p = ui.painter_at(r);
+                    let fill = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 40);
+                    p.circle_filled(r.center(), 8.5, fill);
+                    p.text(
+                        r.center(),
+                        egui::Align2::CENTER_CENTER,
+                        ch,
+                        egui::FontId::proportional(11.0),
+                        col,
+                    );
+                    ui.label(RichText::new(text).small());
+                });
+            };
+
+            draw_badge(ui, "A", col_a, "Enter");
+            draw_badge(ui, "B", col_b, "Esc");
+            ui.end_row();
+            draw_badge(ui, "X", col_x, "Backspace");
+            draw_badge(ui, "Y", col_y, "Space");
+            ui.end_row();
+        });
+
+    ui.add_space(4.0);
+    ui.label(RichText::new(t.diag_extra_footer).small().weak());
 }
 
 /// Draws a leader line with a filled triangular arrowhead from `start` to `end`.
