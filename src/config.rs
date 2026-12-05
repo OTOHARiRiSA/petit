@@ -1,0 +1,697 @@
+use std::collections::HashMap;
+use std::fmt;
+use std::fs;
+use std::path::Path;
+
+use gilrs::Button as GamepadButton;
+use serde::Deserialize;
+
+/// Top-level TOML configuration for padmapper.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct RawConfig {
+    pub general: GeneralConfig,
+    pub triggers: TriggerConfig,
+    pub left_stick: StickConfig,
+    pub right_stick: StickConfig,
+    pub buttons: HashMap<String, String>,
+}
+
+impl Default for RawConfig {
+    fn default() -> Self {
+        Self {
+            general: GeneralConfig::default(),
+            triggers: TriggerConfig::default(),
+            left_stick: StickConfig::default(),
+            right_stick: StickConfig::default(),
+            buttons: HashMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct GeneralConfig {
+    /// Main loop update frequency in Hz (used for smooth stick-to-mouse / scroll updates).
+    pub poll_rate_hz: u32,
+    /// Global default analog deadzone in [0.0, 0.99].
+    pub deadzone: f32,
+    /// Optional 0-based index of a specific gamepad to listen to. If omitted, listens to all.
+    pub gamepad_index: Option<usize>,
+    /// Print incoming gamepad events to stdout for debugging / mapping discovery.
+    pub log_events: bool,
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            poll_rate_hz: 120,
+            deadzone: 0.15,
+            gamepad_index: None,
+            log_events: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct TriggerConfig {
+    /// Activation threshold for analog triggers (LeftZ / RightZ / LT2 / RT2) in (0.0, 1.0].
+    pub threshold: f32,
+}
+
+impl Default for TriggerConfig {
+    fn default() -> Self {
+        Self { threshold: 0.25 }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum StickConfig {
+    None,
+    Keys {
+        deadzone: Option<f32>,
+        up: Option<String>,
+        down: Option<String>,
+        left: Option<String>,
+        right: Option<String>,
+    },
+    Mouse {
+        deadzone: Option<f32>,
+        /// Max cursor speed in pixels per second at full stick deflection.
+        #[serde(default = "default_mouse_sensitivity")]
+        sensitivity: f32,
+        /// Response curve exponent (>= 1.0 gives finer control near center).
+        #[serde(default = "default_mouse_curve")]
+        curve: f32,
+        #[serde(default)]
+        invert_x: bool,
+        #[serde(default)]
+        invert_y: bool,
+    },
+    Scroll {
+        deadzone: Option<f32>,
+        /// Max scroll steps per second at full stick deflection.
+        #[serde(default = "default_scroll_speed")]
+        speed: f32,
+        #[serde(default)]
+        invert_x: bool,
+        #[serde(default)]
+        invert_y: bool,
+    },
+}
+
+impl Default for StickConfig {
+    fn default() -> Self {
+        Self::None
+    }
+}
+
+fn default_mouse_sensitivity() -> f32 {
+    900.0
+}
+
+fn default_mouse_curve() -> f32 {
+    1.6
+}
+
+fn default_scroll_speed() -> f32 {
+    14.0
+}
+
+/// Validated, ready-to-execute configuration.
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub general: GeneralConfig,
+    pub trigger_threshold: f32,
+    pub left_stick: StickBinding,
+    pub right_stick: StickBinding,
+    pub buttons: HashMap<GamepadButton, Action>,
+}
+
+#[derive(Debug, Clone)]
+pub enum StickBinding {
+    None,
+    Keys {
+        deadzone: f32,
+        up: Option<Action>,
+        down: Option<Action>,
+        left: Option<Action>,
+        right: Option<Action>,
+    },
+    Mouse {
+        deadzone: f32,
+        sensitivity: f32,
+        curve: f32,
+        invert_x: bool,
+        invert_y: bool,
+    },
+    Scroll {
+        deadzone: f32,
+        speed: f32,
+        invert_x: bool,
+        invert_y: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    Key(KeyName),
+    Combo(Vec<KeyName>),
+    MouseButton(MouseBtn),
+    Scroll { axis: ScrollAxis, amount: i32 },
+    Text(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MouseBtn {
+    Left,
+    Right,
+    Middle,
+    Back,
+    Forward,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScrollAxis {
+    Vertical,
+    Horizontal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyName {
+    Char(char),
+    Digit(u8),
+    F(u8),
+    Enter,
+    Tab,
+    Space,
+    Backspace,
+    Escape,
+    Delete,
+    Insert,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Up,
+    Down,
+    Left,
+    Right,
+    Shift,
+    LShift,
+    RShift,
+    Ctrl,
+    LCtrl,
+    RCtrl,
+    Alt,
+    Meta,
+    CapsLock,
+    VolumeUp,
+    VolumeDown,
+    VolumeMute,
+    MediaPlayPause,
+    MediaNext,
+    MediaPrev,
+    PrintScreen,
+}
+
+#[derive(Debug)]
+pub struct ConfigError(pub String);
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+impl Config {
+    pub fn from_file(path: &Path) -> Result<Self, ConfigError> {
+        let content = fs::read_to_string(path).map_err(|e| {
+            ConfigError(format!(
+                "Failed to read config file '{}': {e}",
+                path.display()
+            ))
+        })?;
+        Self::from_toml_str(&content)
+    }
+
+    pub fn from_toml_str(content: &str) -> Result<Self, ConfigError> {
+        let raw: RawConfig = toml::from_str(content)
+            .map_err(|e| ConfigError(format!("Failed to parse TOML config: {e}")))?;
+        Self::try_from_raw(raw)
+    }
+
+    fn try_from_raw(raw: RawConfig) -> Result<Self, ConfigError> {
+        if raw.general.poll_rate_hz == 0 || raw.general.poll_rate_hz > 1000 {
+            return Err(ConfigError(format!(
+                "general.poll_rate_hz must be between 1 and 1000, got {}",
+                raw.general.poll_rate_hz
+            )));
+        }
+        validate_deadzone("general.deadzone", raw.general.deadzone)?;
+
+        if !(0.0 < raw.triggers.threshold && raw.triggers.threshold <= 1.0) {
+            return Err(ConfigError(format!(
+                "triggers.threshold must be in (0.0, 1.0], got {}",
+                raw.triggers.threshold
+            )));
+        }
+
+        let default_dz = raw.general.deadzone;
+        let left_stick = parse_stick_config("left_stick", raw.left_stick, default_dz)?;
+        let right_stick = parse_stick_config("right_stick", raw.right_stick, default_dz)?;
+
+        let mut buttons = HashMap::new();
+        for (btn_str, act_str) in raw.buttons {
+            let button = parse_gamepad_button(&btn_str).ok_or_else(|| {
+                ConfigError(format!(
+                    "Unknown gamepad button '{btn_str}' in [buttons]"
+                ))
+            })?;
+            let action = parse_action(&act_str).map_err(|e| {
+                ConfigError(format!(
+                    "Invalid action '{act_str}' for button '{btn_str}': {e}"
+                ))
+            })?;
+            buttons.insert(button, action);
+        }
+
+        Ok(Self {
+            general: raw.general,
+            trigger_threshold: raw.triggers.threshold,
+            left_stick,
+            right_stick,
+            buttons,
+        })
+    }
+}
+
+fn validate_deadzone(field: &str, dz: f32) -> Result<(), ConfigError> {
+    if !(0.0..1.0).contains(&dz) {
+        return Err(ConfigError(format!(
+            "{field} must be in [0.0, 1.0), got {dz}"
+        )));
+    }
+    Ok(())
+}
+
+fn parse_stick_config(
+    name: &str,
+    raw: StickConfig,
+    default_dz: f32,
+) -> Result<StickBinding, ConfigError> {
+    match raw {
+        StickConfig::None => Ok(StickBinding::None),
+        StickConfig::Keys {
+            deadzone,
+            up,
+            down,
+            left,
+            right,
+        } => {
+            let dz = deadzone.unwrap_or(default_dz);
+            validate_deadzone(&format!("{name}.deadzone"), dz)?;
+            let parse_opt = |dir: &str, val: Option<String>| -> Result<Option<Action>, ConfigError> {
+                match val {
+                    Some(s) if !s.trim().is_empty() => parse_action(&s)
+                        .map(Some)
+                        .map_err(|e| ConfigError(format!("Invalid {name}.{dir} action '{s}': {e}"))),
+                    _ => Ok(None),
+                }
+            };
+            Ok(StickBinding::Keys {
+                deadzone: dz,
+                up: parse_opt("up", up)?,
+                down: parse_opt("down", down)?,
+                left: parse_opt("left", left)?,
+                right: parse_opt("right", right)?,
+            })
+        }
+        StickConfig::Mouse {
+            deadzone,
+            sensitivity,
+            curve,
+            invert_x,
+            invert_y,
+        } => {
+            let dz = deadzone.unwrap_or(default_dz);
+            validate_deadzone(&format!("{name}.deadzone"), dz)?;
+            if sensitivity <= 0.0 {
+                return Err(ConfigError(format!(
+                    "{name}.sensitivity must be > 0, got {sensitivity}"
+                )));
+            }
+            if curve <= 0.0 {
+                return Err(ConfigError(format!(
+                    "{name}.curve must be > 0, got {curve}"
+                )));
+            }
+            Ok(StickBinding::Mouse {
+                deadzone: dz,
+                sensitivity,
+                curve,
+                invert_x,
+                invert_y,
+            })
+        }
+        StickConfig::Scroll {
+            deadzone,
+            speed,
+            invert_x,
+            invert_y,
+        } => {
+            let dz = deadzone.unwrap_or(default_dz);
+            validate_deadzone(&format!("{name}.deadzone"), dz)?;
+            if speed <= 0.0 {
+                return Err(ConfigError(format!(
+                    "{name}.speed must be > 0, got {speed}"
+                )));
+            }
+            Ok(StickBinding::Scroll {
+                deadzone: dz,
+                speed,
+                invert_x,
+                invert_y,
+            })
+        }
+    }
+}
+
+pub fn parse_gamepad_button(s: &str) -> Option<GamepadButton> {
+    let norm = normalize_ident(s);
+    match norm.as_str() {
+        "south" | "a" | "cross" => Some(GamepadButton::South),
+        "east" | "b" | "circle" => Some(GamepadButton::East),
+        "north" | "y" | "triangle" => Some(GamepadButton::North),
+        "west" | "x" | "square" => Some(GamepadButton::West),
+        "c" => Some(GamepadButton::C),
+        "z" => Some(GamepadButton::Z),
+        "lefttrigger" | "lb" | "l1" | "leftshoulder" => Some(GamepadButton::LeftTrigger),
+        "lefttrigger2" | "lt" | "l2" => Some(GamepadButton::LeftTrigger2),
+        "righttrigger" | "rb" | "r1" | "rightshoulder" => Some(GamepadButton::RightTrigger),
+        "righttrigger2" | "rt" | "r2" => Some(GamepadButton::RightTrigger2),
+        "select" | "back" | "view" | "share" => Some(GamepadButton::Select),
+        "start" | "menu" | "options" => Some(GamepadButton::Start),
+        "mode" | "guide" | "home" | "xbox" | "ps" => Some(GamepadButton::Mode),
+        "leftthumb" | "l3" | "lstick" => Some(GamepadButton::LeftThumb),
+        "rightthumb" | "r3" | "rstick" => Some(GamepadButton::RightThumb),
+        "dpadup" | "up" => Some(GamepadButton::DPadUp),
+        "dpaddown" | "down" => Some(GamepadButton::DPadDown),
+        "dpadleft" | "left" => Some(GamepadButton::DPadLeft),
+        "dpadright" | "right" => Some(GamepadButton::DPadRight),
+        _ => None,
+    }
+}
+
+pub fn parse_action(s: &str) -> Result<Action, String> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Err("action cannot be empty".to_string());
+    }
+
+    if let Some((prefix, rest)) = trimmed.split_once(':') {
+        match prefix.trim().to_ascii_lowercase().as_str() {
+            "key" => Ok(Action::Key(parse_key_name(rest)?)),
+            "combo" => {
+                let mut keys = Vec::new();
+                for part in rest.split('+') {
+                    let part = part.trim();
+                    if part.is_empty() {
+                        return Err(format!("empty key in combo '{rest}'"));
+                    }
+                    keys.push(parse_key_name(part)?);
+                }
+                if keys.is_empty() {
+                    return Err("combo must contain at least one key".to_string());
+                }
+                Ok(Action::Combo(keys))
+            }
+            "mouse" => Ok(Action::MouseButton(parse_mouse_button(rest)?)),
+            "scroll" => parse_scroll_action(rest),
+            "text" => {
+                if rest.is_empty() {
+                    return Err("text action cannot be empty".to_string());
+                }
+                Ok(Action::Text(rest.to_string()))
+            }
+            other => Err(format!(
+                "unknown action prefix '{other}' (expected key, combo, mouse, scroll, or text)"
+            )),
+        }
+    } else if trimmed.contains('+') && trimmed.len() > 1 {
+        let mut keys = Vec::new();
+        for part in trimmed.split('+') {
+            keys.push(parse_key_name(part.trim())?);
+        }
+        Ok(Action::Combo(keys))
+    } else {
+        Ok(Action::Key(parse_key_name(trimmed)?))
+    }
+}
+
+fn parse_mouse_button(s: &str) -> Result<MouseBtn, String> {
+    match normalize_ident(s).as_str() {
+        "left" | "l" | "lmb" => Ok(MouseBtn::Left),
+        "right" | "r" | "rmb" => Ok(MouseBtn::Right),
+        "middle" | "m" | "mmb" => Ok(MouseBtn::Middle),
+        "back" | "x1" | "mouse4" => Ok(MouseBtn::Back),
+        "forward" | "x2" | "mouse5" => Ok(MouseBtn::Forward),
+        _ => Err(format!("unknown mouse button '{s}'")),
+    }
+}
+
+fn parse_scroll_action(s: &str) -> Result<Action, String> {
+    let parts: Vec<&str> = s.split(':').collect();
+    let dir = normalize_ident(parts[0]);
+    let steps: i32 = if parts.len() >= 2 {
+        parts[1]
+            .trim()
+            .parse::<i32>()
+            .map_err(|_| format!("invalid scroll step count '{}'", parts[1]))?
+            .abs()
+            .max(1)
+    } else {
+        1
+    };
+
+    match dir.as_str() {
+        "up" => Ok(Action::Scroll {
+            axis: ScrollAxis::Vertical,
+            amount: -steps,
+        }),
+        "down" => Ok(Action::Scroll {
+            axis: ScrollAxis::Vertical,
+            amount: steps,
+        }),
+        "left" => Ok(Action::Scroll {
+            axis: ScrollAxis::Horizontal,
+            amount: -steps,
+        }),
+        "right" => Ok(Action::Scroll {
+            axis: ScrollAxis::Horizontal,
+            amount: steps,
+        }),
+        _ => Err(format!(
+            "unknown scroll direction '{}' (expected up, down, left, right)",
+            parts[0]
+        )),
+    }
+}
+
+pub fn parse_key_name(s: &str) -> Result<KeyName, String> {
+    let trimmed = s.trim();
+    if trimmed.chars().count() == 1 {
+        let ch = trimmed.chars().next().unwrap();
+        if ch.is_ascii_alphabetic() {
+            return Ok(KeyName::Char(ch.to_ascii_lowercase()));
+        }
+        if ch.is_ascii_digit() {
+            return Ok(KeyName::Digit(ch as u8 - b'0'));
+        }
+        return Ok(KeyName::Char(ch));
+    }
+
+    let norm = normalize_ident(trimmed);
+    if let Some(num_str) = norm.strip_prefix('f') {
+        if let Ok(n) = num_str.parse::<u8>() {
+            if (1..=20).contains(&n) {
+                return Ok(KeyName::F(n));
+            }
+        }
+    }
+
+    match norm.as_str() {
+        "enter" | "return" => Ok(KeyName::Enter),
+        "tab" => Ok(KeyName::Tab),
+        "space" | "spacebar" => Ok(KeyName::Space),
+        "backspace" | "bs" => Ok(KeyName::Backspace),
+        "esc" | "escape" => Ok(KeyName::Escape),
+        "del" | "delete" => Ok(KeyName::Delete),
+        "ins" | "insert" => Ok(KeyName::Insert),
+        "home" => Ok(KeyName::Home),
+        "end" => Ok(KeyName::End),
+        "pageup" | "pgup" => Ok(KeyName::PageUp),
+        "pagedown" | "pgdn" | "pgdown" => Ok(KeyName::PageDown),
+        "up" | "uparrow" => Ok(KeyName::Up),
+        "down" | "downarrow" => Ok(KeyName::Down),
+        "left" | "leftarrow" => Ok(KeyName::Left),
+        "right" | "rightarrow" => Ok(KeyName::Right),
+        "shift" => Ok(KeyName::Shift),
+        "lshift" | "leftshift" => Ok(KeyName::LShift),
+        "rshift" | "rightshift" => Ok(KeyName::RShift),
+        "ctrl" | "control" => Ok(KeyName::Ctrl),
+        "lctrl" | "lcontrol" | "leftctrl" | "leftcontrol" => Ok(KeyName::LCtrl),
+        "rctrl" | "rcontrol" | "rightctrl" | "rightcontrol" => Ok(KeyName::RCtrl),
+        "alt" | "option" => Ok(KeyName::Alt),
+        "meta" | "win" | "windows" | "super" | "cmd" | "command" => Ok(KeyName::Meta),
+        "capslock" | "caps" => Ok(KeyName::CapsLock),
+        "volumeup" | "volup" => Ok(KeyName::VolumeUp),
+        "volumedown" | "voldown" => Ok(KeyName::VolumeDown),
+        "volumemute" | "mute" => Ok(KeyName::VolumeMute),
+        "playpause" | "mediaplaypause" => Ok(KeyName::MediaPlayPause),
+        "nexttrack" | "medianext" | "medianexttrack" => Ok(KeyName::MediaNext),
+        "prevtrack" | "mediaprev" | "mediaprevtrack" => Ok(KeyName::MediaPrev),
+        "printscreen" | "prtsc" | "printscr" => Ok(KeyName::PrintScreen),
+        _ => Err(format!("unknown key '{trimmed}'")),
+    }
+}
+
+fn normalize_ident(s: &str) -> String {
+    s.trim()
+        .chars()
+        .filter(|c| !matches!(c, '_' | '-' | ' '))
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// Default example configuration template used by `--init`.
+pub const DEFAULT_CONFIG_TEMPLATE: &str = r#"# padmapper configuration file
+
+[general]
+# Update rate in Hz for smooth analog stick mouse/scroll movement
+poll_rate_hz = 120
+# Default analog stick deadzone (0.0 .. 0.99)
+deadzone = 0.15
+# Optional: bind to a specific gamepad index (0, 1, ...). Omit to use all gamepads.
+# gamepad_index = 0
+# Set true to print gamepad events to the console (useful for finding button names)
+log_events = false
+
+[triggers]
+# Threshold (0.0 .. 1.0] for analog triggers (LT / RT)
+threshold = 0.25
+
+# Left stick -> WASD movement
+[left_stick]
+mode = "keys"
+deadzone = 0.20
+up = "key:w"
+down = "key:s"
+left = "key:a"
+right = "key:d"
+
+# Right stick -> Mouse cursor movement
+[right_stick]
+mode = "mouse"
+deadzone = 0.12
+# Maximum cursor speed in pixels/second
+sensitivity = 900.0
+# Response curve exponent (>= 1.0 gives finer precision near the center)
+curve = 1.6
+invert_x = false
+invert_y = false
+
+# Alternative stick mode example:
+# [right_stick]
+# mode = "scroll"
+# deadzone = 0.20
+# speed = 14.0
+# invert_x = false
+# invert_y = false
+
+[buttons]
+# Face buttons (Xbox: A/B/X/Y, PlayStation: Cross/Circle/Square/Triangle)
+South = "key:space"
+East = "key:ctrl"
+West = "key:r"
+North = "key:e"
+
+# Shoulders & triggers
+LeftTrigger = "key:shift"
+RightTrigger = "key:tab"
+LeftTrigger2 = "mouse:right"
+RightTrigger2 = "mouse:left"
+
+# Stick clicks
+LeftThumb = "key:lshift"
+RightThumb = "mouse:middle"
+
+# Menu buttons
+Start = "key:esc"
+Select = "combo:alt+tab"
+
+# D-Pad
+DPadUp = "scroll:up"
+DPadDown = "scroll:down"
+DPadLeft = "key:left"
+DPadRight = "key:right"
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_default_template() {
+        let cfg = Config::from_toml_str(DEFAULT_CONFIG_TEMPLATE).expect("template must parse");
+        assert_eq!(cfg.general.poll_rate_hz, 120);
+        assert_eq!(
+            cfg.buttons.get(&GamepadButton::South),
+            Some(&Action::Key(KeyName::Space))
+        );
+        assert_eq!(
+            cfg.buttons.get(&GamepadButton::RightTrigger2),
+            Some(&Action::MouseButton(MouseBtn::Left))
+        );
+        assert_eq!(
+            cfg.buttons.get(&GamepadButton::Select),
+            Some(&Action::Combo(vec![KeyName::Alt, KeyName::Tab]))
+        );
+    }
+
+    #[test]
+    fn parses_aliases_and_shorthands() {
+        assert_eq!(parse_gamepad_button("A"), Some(GamepadButton::South));
+        assert_eq!(parse_gamepad_button("r2"), Some(GamepadButton::RightTrigger2));
+        assert_eq!(parse_gamepad_button("dpad_up"), Some(GamepadButton::DPadUp));
+
+        assert_eq!(
+            parse_action("ctrl+shift+s").unwrap(),
+            Action::Combo(vec![KeyName::Ctrl, KeyName::Shift, KeyName::Char('s')])
+        );
+        assert_eq!(
+            parse_action("scroll:up:3").unwrap(),
+            Action::Scroll {
+                axis: ScrollAxis::Vertical,
+                amount: -3
+            }
+        );
+        assert_eq!(
+            parse_action("text:hello").unwrap(),
+            Action::Text("hello".to_string())
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_deadzone() {
+        let toml = r#"
+[general]
+deadzone = 1.2
+"#;
+        assert!(Config::from_toml_str(toml).is_err());
+    }
+}

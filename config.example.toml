@@ -1,0 +1,79 @@
+# padmapper 配置範例
+# 複製為 config.toml 後直接執行 `cargo run` 或 `padmapper config.toml`
+
+[general]
+# 主迴圈更新頻率（Hz），用於平滑的搖桿滑鼠與滾輪移動
+poll_rate_hz = 120
+# 預設類比搖桿死區（0.0 ~ 0.99）
+deadzone = 0.15
+# 可選：指定綁定第幾個手柄（0, 1, ...）；不填則監聽所有已連接的手柄
+# gamepad_index = 0
+# 是否輸出所有手柄事件（除錯與查詢按鍵名稱時可開啟，或使用 --debug）
+log_events = false
+
+[triggers]
+# 類比板機（LT / RT）觸發閾值（0.0 ~ 1.0）
+threshold = 0.25
+
+# 左搖桿 -> 鍵盤方向（WASD）
+[left_stick]
+mode = "keys"
+deadzone = 0.20
+up = "key:w"
+down = "key:s"
+left = "key:a"
+right = "key:d"
+
+# 右搖桿 -> 滑鼠游標移動
+[right_stick]
+mode = "mouse"
+deadzone = 0.12
+# 搖桿推到底時的最大游標速度（像素/秒）
+sensitivity = 900.0
+# 響應曲線指數（>= 1.0 可在中心附近獲得更精細的微調）
+curve = 1.6
+invert_x = false
+invert_y = false
+
+# 也可將搖桿設為滾輪模式（scroll）或關閉（none）：
+# [right_stick]
+# mode = "scroll"
+# deadzone = 0.20
+# speed = 14.0
+# invert_x = false
+# invert_y = false
+
+# 按鍵映射
+# 支援的動作格式：
+#   - 單鍵:     "key:space" 或簡寫 "space" / "w" / "f1" / "lshift"
+#   - 組合鍵:   "combo:alt+tab" 或簡寫 "ctrl+c" / "ctrl+shift+s"
+#   - 滑鼠按鍵: "mouse:left" / "mouse:right" / "mouse:middle" / "mouse:back" / "mouse:forward"
+#   - 滑鼠滾輪: "scroll:up" / "scroll:down" / "scroll:left" / "scroll:right"（可加格數如 "scroll:up:3"）
+#   - 文字輸入: "text:hello"
+#
+# 手柄按鍵支援通用名稱與常見別名（大小寫不敏感）：
+#   South/A/Cross, East/B/Circle, West/X/Square, North/Y/Triangle,
+#   LeftTrigger/LB/L1, RightTrigger/RB/R1, LeftTrigger2/LT/L2, RightTrigger2/RT/R2,
+#   LeftThumb/L3, RightThumb/R3, Start/Menu, Select/Back/View, Mode/Guide,
+#   DPadUp, DPadDown, DPadLeft, DPadRight
+[buttons]
+South = "key:space"
+East = "key:ctrl"
+West = "key:r"
+North = "key:e"
+
+LeftTrigger = "key:shift"
+RightTrigger = "key:tab"
+LeftTrigger2 = "mouse:right"
+RightTrigger2 = "mouse:left"
+
+LeftThumb = "key:lshift"
+RightThumb = "mouse:middle"
+
+Start = "key:esc"
+Select = "combo:alt+tab"
+
+DPadUp = "scroll:up"
+DPadDown = "scroll:down"
+DPadLeft = "key:left"
+DPadRight = "key:right"
