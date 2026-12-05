@@ -7,7 +7,8 @@ use eframe::egui::{
 };
 
 use crate::config::{
-    AppConfig, BUTTON_SPECS, Config, RawConfig, StickConfig, ThemePreference, parse_action,
+    AppConfig, BUTTON_SPECS, Config, RawConfig, StickConfig, SwitchRule, ThemePreference,
+    parse_action,
 };
 use crate::engine::{EngineStatus, MapperEngine};
 use crate::i18n::{Locale, Strings};
@@ -17,6 +18,7 @@ enum Tab {
     Buttons,
     Sticks,
     General,
+    FastSwitch,
     TomlPreview,
     Preferences,
     About,
@@ -129,7 +131,12 @@ pub fn run_gui(cli_keymap_path: Option<PathBuf>, debug: bool) -> Result<(), Stri
     let validated = Config::try_from_raw(raw_config.clone())
         .unwrap_or_else(|_| Config::try_from_raw(RawConfig::recommended()).expect("default valid"));
 
-    let engine = MapperEngine::start(validated, auto_start);
+    let engine = MapperEngine::start(
+        validated,
+        auto_start,
+        app_config.auto_switch_enabled,
+        app_config.switch_rules.clone(),
+    );
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -589,6 +596,20 @@ impl PetitApp {
                 ui.label(RichText::new(t.no_gamepad).weak());
             }
 
+            if let Some(ref active_prof) = status.active_switch_profile {
+                ui.separator();
+                let prof_color = if dark {
+                    Color32::from_rgb(185, 150, 255)
+                } else {
+                    Color32::from_rgb(110, 60, 195)
+                };
+                ui.label(
+                    RichText::new(format!("⚡ {active_prof}"))
+                        .color(prof_color)
+                        .strong(),
+                );
+            }
+
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let toggle_label = if status.enabled {
                     t.btn_pause
@@ -658,6 +679,7 @@ impl PetitApp {
                 (Tab::Buttons, t.tab_buttons),
                 (Tab::Sticks, t.tab_sticks),
                 (Tab::General, t.tab_general),
+                (Tab::FastSwitch, t.tab_fast_switch),
                 (Tab::TomlPreview, t.tab_toml),
             ] {
                 if ui.selectable_value(&mut self.tab, tab_id, label).clicked() {
@@ -1048,6 +1070,220 @@ impl PetitApp {
             });
     }
 
+    fn render_fast_switch_tab(&mut self, ui: &mut egui::Ui, status: &EngineStatus) {
+        let t = self.t();
+        let dark = ui.visuals().dark_mode;
+        let side_scroll_on = self.app_config.side_wheel_scroll && self.capture.is_none();
+        let prev_enabled = self.app_config.auto_switch_enabled;
+        let prev_rules = self.app_config.switch_rules.clone();
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                forward_side_wheel_to_vertical(ui, side_scroll_on);
+
+                ui.label(RichText::new(t.fs_title).strong().size(18.0));
+                ui.label(RichText::new(t.fs_subtitle).weak());
+                ui.add_space(10.0);
+
+                // Master switch + Live foreground info card
+                egui::Frame::group(ui.style())
+                    .inner_margin(12.0)
+                    .corner_radius(CornerRadius::same(6))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.checkbox(
+                            &mut self.app_config.auto_switch_enabled,
+                            RichText::new(t.fs_enable).strong(),
+                        );
+                        ui.add_space(6.0);
+
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(t.fs_active_profile);
+                            let (label, color) = match &status.active_switch_profile {
+                                Some(p) => (
+                                    p.as_str(),
+                                    if dark {
+                                        Color32::from_rgb(185, 150, 255)
+                                    } else {
+                                        Color32::from_rgb(110, 60, 195)
+                                    },
+                                ),
+                                None => (
+                                    t.fs_default_profile,
+                                    if dark {
+                                        Color32::from_rgb(130, 215, 170)
+                                    } else {
+                                        Color32::from_rgb(30, 130, 80)
+                                    },
+                                ),
+                            };
+                            ui.label(RichText::new(label).color(color).strong());
+                        });
+
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(t.fs_last_app);
+                            if let Some(ref ext) = status.last_external_app {
+                                ui.label(RichText::new(&ext.process_name).monospace().strong());
+                                if !ext.window_title.is_empty() {
+                                    ui.label(
+                                        RichText::new(format!("— {}", ext.window_title))
+                                            .small()
+                                            .weak(),
+                                    );
+                                }
+                            } else {
+                                ui.label(RichText::new(t.fs_no_app_yet).small().weak());
+                            }
+                        });
+
+                        if let Some(ref err) = status.switch_error {
+                            ui.add_space(4.0);
+                            ui.colored_label(
+                                Color32::from_rgb(235, 85, 85),
+                                format!("⚠ {err}"),
+                            );
+                        }
+                    });
+
+                ui.add_space(10.0);
+
+                // Action buttons
+                ui.horizontal(|ui| {
+                    if ui.button(t.fs_btn_add_rule).clicked() {
+                        self.app_config.switch_rules.push(SwitchRule::default());
+                    }
+                    let has_last = status.last_external_app.is_some();
+                    if ui
+                        .add_enabled(has_last, egui::Button::new(t.fs_btn_add_from_last))
+                        .clicked()
+                    {
+                        if let Some(ref ext) = status.last_external_app {
+                            let stem = ext
+                                .process_name
+                                .strip_suffix(".exe")
+                                .or_else(|| ext.process_name.strip_suffix(".EXE"))
+                                .unwrap_or(&ext.process_name);
+                            self.app_config.switch_rules.push(SwitchRule {
+                                name: stem.to_string(),
+                                process: ext.process_name.clone(),
+                                title_contains: String::new(),
+                                config_path: format!("{stem}.toml"),
+                                enabled: true,
+                            });
+                        }
+                    }
+                });
+
+                ui.add_space(8.0);
+
+                if self.app_config.switch_rules.is_empty() {
+                    ui.label(RichText::new(t.fs_empty_rules).weak());
+                } else {
+                    let mut remove_idx: Option<usize> = None;
+                    let mut move_up: Option<usize> = None;
+                    let mut move_down: Option<usize> = None;
+                    let total = self.app_config.switch_rules.len();
+
+                    egui::Grid::new("fast_switch_rules_grid")
+                        .num_columns(7)
+                        .spacing([8.0, 6.0])
+                        .striped(true)
+                        .show(ui, |ui| {
+                            ui.label("");
+                            ui.label(RichText::new(t.fs_col_name).strong().small());
+                            ui.label(RichText::new(t.fs_col_process).strong().small());
+                            ui.label(RichText::new(t.fs_col_title).strong().small());
+                            ui.label(RichText::new(t.fs_col_config).strong().small());
+                            ui.label("");
+                            ui.label("");
+                            ui.end_row();
+
+                            for (idx, rule) in self.app_config.switch_rules.iter_mut().enumerate() {
+                                ui.checkbox(&mut rule.enabled, "");
+                                ui.add_sized(
+                                    [105.0, 22.0],
+                                    egui::TextEdit::singleline(&mut rule.name)
+                                        .hint_text("Browser"),
+                                );
+                                ui.add_sized(
+                                    [145.0, 22.0],
+                                    egui::TextEdit::singleline(&mut rule.process)
+                                        .hint_text("chrome.exe"),
+                                );
+                                ui.add_sized(
+                                    [135.0, 22.0],
+                                    egui::TextEdit::singleline(&mut rule.title_contains)
+                                        .hint_text("YouTube"),
+                                );
+                                ui.add_sized(
+                                    [165.0, 22.0],
+                                    egui::TextEdit::singleline(&mut rule.config_path)
+                                        .hint_text("browser.toml"),
+                                );
+
+                                // File existence indicator
+                                let p = rule.config_path.trim();
+                                if p.is_empty() {
+                                    ui.label(RichText::new("—").weak());
+                                } else if std::path::Path::new(p).exists() {
+                                    ui.label(
+                                        RichText::new("✓")
+                                            .color(Color32::from_rgb(65, 195, 115)),
+                                    );
+                                } else {
+                                    ui.label(
+                                        RichText::new("⚠")
+                                            .color(Color32::from_rgb(235, 175, 55)),
+                                    )
+                                    .on_hover_text(format!("File not found: {p}"));
+                                }
+
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .add_enabled(idx > 0, egui::Button::new("↑"))
+                                        .clicked()
+                                    {
+                                        move_up = Some(idx);
+                                    }
+                                    if ui
+                                        .add_enabled(idx + 1 < total, egui::Button::new("↓"))
+                                        .clicked()
+                                    {
+                                        move_down = Some(idx);
+                                    }
+                                    if ui.button("✕").clicked() {
+                                        remove_idx = Some(idx);
+                                    }
+                                });
+                                ui.end_row();
+                            }
+                        });
+
+                    if let Some(i) = move_up {
+                        self.app_config.switch_rules.swap(i, i - 1);
+                    } else if let Some(i) = move_down {
+                        self.app_config.switch_rules.swap(i, i + 1);
+                    } else if let Some(i) = remove_idx {
+                        self.app_config.switch_rules.remove(i);
+                    }
+                }
+
+                ui.add_space(10.0);
+                ui.label(RichText::new(t.fs_hint_priority).small().weak());
+            });
+
+        if self.app_config.auto_switch_enabled != prev_enabled
+            || self.app_config.switch_rules != prev_rules
+        {
+            self.save_app_config();
+            self.engine.update_switch_rules(
+                self.app_config.auto_switch_enabled,
+                self.app_config.switch_rules.clone(),
+            );
+        }
+    }
+
     fn render_toml_preview_tab(&mut self, ui: &mut egui::Ui) {
         let t = self.t();
         let preview = match self.raw.to_toml_string() {
@@ -1333,6 +1569,7 @@ impl eframe::App for PetitApp {
             Tab::Buttons => self.render_buttons_tab(ui, &status),
             Tab::Sticks => self.render_sticks_tab(ui, &status),
             Tab::General => self.render_general_tab(ui, &status),
+            Tab::FastSwitch => self.render_fast_switch_tab(ui, &status),
             Tab::TomlPreview => self.render_toml_preview_tab(ui),
             Tab::Preferences => self.render_preferences_tab(ui),
             Tab::About => self.render_about_tab(ui),

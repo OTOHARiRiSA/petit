@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use gilrs::Button as GamepadButton;
 use serde::{Deserialize, Serialize};
 
+use crate::foreground::ForegroundApp;
 use crate::i18n::Locale;
 
 /// Canonical gamepad button metadata: (config key, human-friendly label, group).
@@ -34,6 +35,81 @@ pub const BUTTON_SPECS: &[(&str, &str, &str)] = &[
     ("Mode", "Guide / Home", "Menu & Sticks"),
 ];
 
+fn default_true() -> bool {
+    true
+}
+
+/// Rule for automatically fast-switching keymap profiles based on the foreground application.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitchRule {
+    /// Friendly label for the rule (e.g. "Browser", "Elden Ring").
+    #[serde(default)]
+    pub name: String,
+    /// Case-insensitive match against executable name (e.g. "chrome.exe" or "eldenring").
+    #[serde(default)]
+    pub process: String,
+    /// Optional case-insensitive substring match against window title.
+    #[serde(default)]
+    pub title_contains: String,
+    /// Path to the keymap TOML file to switch to when matched.
+    #[serde(default)]
+    pub config_path: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl Default for SwitchRule {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            process: String::new(),
+            title_contains: String::new(),
+            config_path: String::new(),
+            enabled: true,
+        }
+    }
+}
+
+impl SwitchRule {
+    pub fn matches(&self, app: &ForegroundApp) -> bool {
+        if !self.enabled || self.config_path.trim().is_empty() {
+            return false;
+        }
+        let proc_pat = self.process.trim().to_ascii_lowercase();
+        let title_pat = self.title_contains.trim().to_ascii_lowercase();
+        if proc_pat.is_empty() && title_pat.is_empty() {
+            return false;
+        }
+
+        if !proc_pat.is_empty() {
+            let app_proc = app.process_name.to_ascii_lowercase();
+            let app_stem = app_proc.strip_suffix(".exe").unwrap_or(&app_proc);
+            if app_proc != proc_pat && app_stem != proc_pat && !app_proc.contains(&proc_pat) {
+                return false;
+            }
+        }
+
+        if !title_pat.is_empty() {
+            let app_title = app.window_title.to_ascii_lowercase();
+            if !app_title.contains(&title_pat) {
+                return false;
+            }
+        }
+
+        true
+    }
+
+    pub fn display_label(&self) -> String {
+        if !self.name.trim().is_empty() {
+            self.name.trim().to_string()
+        } else if !self.process.trim().is_empty() {
+            self.process.trim().to_string()
+        } else {
+            self.config_path.trim().to_string()
+        }
+    }
+}
+
 /// Application-level preferences stored separately from keymap profiles (e.g. `%APPDATA%/petit/app.toml`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -47,6 +123,10 @@ pub struct AppConfig {
     pub remember_keymap_path: bool,
     /// Last keymap TOML file loaded/saved when `remember_keymap_path` is enabled.
     pub last_keymap_path: Option<String>,
+    /// Whether automatic foreground-app profile switching is enabled.
+    pub auto_switch_enabled: bool,
+    /// Ordered list of foreground-app fast-switch rules (first match wins).
+    pub switch_rules: Vec<SwitchRule>,
 }
 
 impl Default for AppConfig {
@@ -59,6 +139,8 @@ impl Default for AppConfig {
             side_wheel_scroll: true,
             remember_keymap_path: false,
             last_keymap_path: None,
+            auto_switch_enabled: false,
+            switch_rules: Vec::new(),
         }
     }
 }
@@ -892,6 +974,14 @@ mod tests {
             side_wheel_scroll: true,
             remember_keymap_path: true,
             last_keymap_path: Some("my_game.toml".to_string()),
+            auto_switch_enabled: true,
+            switch_rules: vec![SwitchRule {
+                name: "Browser".to_string(),
+                process: "chrome.exe".to_string(),
+                title_contains: "YouTube".to_string(),
+                config_path: "browser.toml".to_string(),
+                enabled: true,
+            }],
         };
         let serialized = toml::to_string_pretty(&app).expect("serialize app config");
         let parsed: AppConfig = toml::from_str(&serialized).expect("parse app config");
@@ -900,6 +990,14 @@ mod tests {
             parsed.resolve_keymap_path(None),
             PathBuf::from("my_game.toml")
         );
+        assert!(parsed.switch_rules[0].matches(&ForegroundApp {
+            process_name: "Chrome.exe".to_string(),
+            window_title: "Music - YouTube - Google Chrome".to_string(),
+        }));
+        assert!(!parsed.switch_rules[0].matches(&ForegroundApp {
+            process_name: "notepad.exe".to_string(),
+            window_title: "YouTube notes".to_string(),
+        }));
     }
 
     #[test]

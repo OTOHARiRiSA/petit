@@ -17,7 +17,8 @@ use ratatui::widgets::{
 use ratatui::{Frame, Terminal};
 
 use crate::config::{
-    AppConfig, BUTTON_SPECS, Config, RawConfig, StickConfig, ThemePreference, parse_action,
+    AppConfig, BUTTON_SPECS, Config, RawConfig, StickConfig, SwitchRule, ThemePreference,
+    parse_action,
 };
 use crate::engine::{EngineStatus, MapperEngine};
 use crate::i18n::{Locale, Strings};
@@ -27,15 +28,17 @@ enum TuiTab {
     Buttons,
     Sticks,
     General,
+    FastSwitch,
     Preferences,
     About,
 }
 
 impl TuiTab {
-    const ALL: [TuiTab; 5] = [
+    const ALL: [TuiTab; 6] = [
         TuiTab::Buttons,
         TuiTab::Sticks,
         TuiTab::General,
+        TuiTab::FastSwitch,
         TuiTab::Preferences,
         TuiTab::About,
     ];
@@ -45,8 +48,9 @@ impl TuiTab {
             TuiTab::Buttons => 0,
             TuiTab::Sticks => 1,
             TuiTab::General => 2,
-            TuiTab::Preferences => 3,
-            TuiTab::About => 4,
+            TuiTab::FastSwitch => 3,
+            TuiTab::Preferences => 4,
+            TuiTab::About => 5,
         }
     }
 
@@ -102,6 +106,7 @@ struct TuiApp {
     tab: TuiTab,
     button_index: usize,
     stick_side_right: bool,
+    rule_index: usize,
     pref_index: usize,
     edit: EditMode,
     notice: Option<(bool, String)>, // (is_error, message)
@@ -272,10 +277,14 @@ impl TuiApp {
                 return;
             }
             KeyCode::Char('4') => {
-                self.tab = TuiTab::Preferences;
+                self.tab = TuiTab::FastSwitch;
                 return;
             }
             KeyCode::Char('5') => {
+                self.tab = TuiTab::Preferences;
+                return;
+            }
+            KeyCode::Char('6') => {
                 self.tab = TuiTab::About;
                 return;
             }
@@ -424,6 +433,83 @@ impl TuiApp {
                 }
                 _ => {}
             },
+            TuiTab::FastSwitch => match code {
+                KeyCode::Up | KeyCode::Char('k') => {
+                    if self.rule_index > 0 {
+                        self.rule_index -= 1;
+                    }
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if self.rule_index + 1 < self.app_config.switch_rules.len() {
+                        self.rule_index += 1;
+                    }
+                }
+                KeyCode::Char('t') => {
+                    self.app_config.auto_switch_enabled = !self.app_config.auto_switch_enabled;
+                    self.save_app_config();
+                    self.engine.update_switch_rules(
+                        self.app_config.auto_switch_enabled,
+                        self.app_config.switch_rules.clone(),
+                    );
+                }
+                KeyCode::Enter => {
+                    if let Some(rule) = self.app_config.switch_rules.get_mut(self.rule_index) {
+                        rule.enabled = !rule.enabled;
+                        self.save_app_config();
+                        self.engine.update_switch_rules(
+                            self.app_config.auto_switch_enabled,
+                            self.app_config.switch_rules.clone(),
+                        );
+                    }
+                }
+                KeyCode::Char('n') => {
+                    let rule = if let Some(ref ext) = status.last_external_app {
+                        let stem = ext
+                            .process_name
+                            .strip_suffix(".exe")
+                            .or_else(|| ext.process_name.strip_suffix(".EXE"))
+                            .unwrap_or(&ext.process_name);
+                        SwitchRule {
+                            name: stem.to_string(),
+                            process: ext.process_name.clone(),
+                            title_contains: String::new(),
+                            config_path: format!("{stem}.toml"),
+                            enabled: true,
+                        }
+                    } else {
+                        SwitchRule {
+                            name: "Browser".to_string(),
+                            process: "chrome.exe".to_string(),
+                            title_contains: String::new(),
+                            config_path: "browser.toml".to_string(),
+                            enabled: true,
+                        }
+                    };
+                    self.app_config.switch_rules.push(rule);
+                    self.rule_index = self.app_config.switch_rules.len().saturating_sub(1);
+                    self.save_app_config();
+                    self.engine.update_switch_rules(
+                        self.app_config.auto_switch_enabled,
+                        self.app_config.switch_rules.clone(),
+                    );
+                }
+                KeyCode::Char('d') | KeyCode::Delete => {
+                    if self.rule_index < self.app_config.switch_rules.len() {
+                        self.app_config.switch_rules.remove(self.rule_index);
+                        if self.rule_index > 0
+                            && self.rule_index >= self.app_config.switch_rules.len()
+                        {
+                            self.rule_index -= 1;
+                        }
+                        self.save_app_config();
+                        self.engine.update_switch_rules(
+                            self.app_config.auto_switch_enabled,
+                            self.app_config.switch_rules.clone(),
+                        );
+                    }
+                }
+                _ => {}
+            },
             TuiTab::Preferences => match code {
                 KeyCode::Up | KeyCode::Char('k') => {
                     if self.pref_index > 0 {
@@ -541,8 +627,9 @@ impl TuiApp {
             format!("1 {}", t.tab_buttons),
             format!("2 {}", t.tab_sticks),
             format!("3 {}", t.tab_general),
-            format!("4 {}", t.tab_preferences),
-            format!("5 {}", t.tab_about),
+            format!("4 {}", t.tab_fast_switch),
+            format!("5 {}", t.tab_preferences),
+            format!("6 {}", t.tab_about),
         ]
         .into_iter()
         .map(Line::from)
@@ -563,6 +650,7 @@ impl TuiApp {
             TuiTab::Buttons => self.render_buttons_tab(f, chunks[2], status),
             TuiTab::Sticks => self.render_sticks_tab(f, chunks[2], status),
             TuiTab::General => self.render_general_tab(f, chunks[2], status),
+            TuiTab::FastSwitch => self.render_fast_switch_tab(f, chunks[2], status),
             TuiTab::Preferences => self.render_preferences_tab(f, chunks[2]),
             TuiTab::About => self.render_about_tab(f, chunks[2]),
         }
@@ -792,6 +880,86 @@ impl TuiApp {
                 .borders(Borders::ALL),
         );
         f.render_widget(ev_list, rows[1]);
+    }
+
+    fn render_fast_switch_tab(&self, f: &mut Frame, area: Rect, status: &EngineStatus) {
+        let t = self.t();
+        let rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(6), Constraint::Min(6)])
+            .split(area);
+
+        let check = if self.app_config.auto_switch_enabled {
+            "[x]"
+        } else {
+            "[ ]"
+        };
+        let active_str = status
+            .active_switch_profile
+            .as_deref()
+            .unwrap_or(t.fs_default_profile);
+        let last_app_str = match &status.last_external_app {
+            Some(ext) if !ext.window_title.is_empty() => {
+                format!("{} — {}", ext.process_name, ext.window_title)
+            }
+            Some(ext) => ext.process_name.clone(),
+            None => t.fs_no_app_yet.to_string(),
+        };
+
+        let header_box = Paragraph::new(vec![
+            Line::from(format!("{check} {}  (t: Toggle)", t.fs_enable)),
+            Line::from(format!("{} {active_str}", t.fs_active_profile)),
+            Line::from(format!("{} {last_app_str}", t.fs_last_app)),
+        ])
+        .block(
+            Block::default()
+                .title(format!(" {} ", t.fs_title))
+                .borders(Borders::ALL),
+        )
+        .wrap(Wrap { trim: true });
+        f.render_widget(header_box, rows[0]);
+
+        let items: Vec<ListItem> = if self.app_config.switch_rules.is_empty() {
+            vec![ListItem::new(Span::styled(
+                t.fs_empty_rules,
+                Style::default().fg(Color::DarkGray),
+            ))]
+        } else {
+            self.app_config
+                .switch_rules
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    let en = if r.enabled { "[x]" } else { "[ ]" };
+                    let prefix = if i == self.rule_index { "▸ " } else { "  " };
+                    let style = if i == self.rule_index {
+                        Style::default()
+                            .fg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default()
+                    };
+                    ListItem::new(format!(
+                        "{prefix}{en} {}  |  proc: {}  |  title: {}  ->  {}",
+                        r.display_label(),
+                        r.process,
+                        if r.title_contains.is_empty() {
+                            "*"
+                        } else {
+                            &r.title_contains
+                        },
+                        r.config_path
+                    ))
+                    .style(style)
+                })
+                .collect()
+        };
+        let list = List::new(items).block(
+            Block::default()
+                .title(" Rules (↑/↓: Select, Enter: Toggle, n: New from Last App, d: Delete) ")
+                .borders(Borders::ALL),
+        );
+        f.render_widget(list, rows[1]);
     }
 
     fn render_preferences_tab(&self, f: &mut Frame, area: Rect) {
@@ -1100,7 +1268,12 @@ pub fn run_tui(cli_keymap_path: Option<PathBuf>, debug: bool) -> Result<(), Stri
     let validated = Config::try_from_raw(raw_config.clone())
         .unwrap_or_else(|_| Config::try_from_raw(RawConfig::recommended()).expect("default valid"));
 
-    let engine = MapperEngine::start(validated, app_config.auto_start_mapping);
+    let engine = MapperEngine::start(
+        validated,
+        app_config.auto_start_mapping,
+        app_config.auto_switch_enabled,
+        app_config.switch_rules.clone(),
+    );
 
     let _guard = TerminalGuard;
     let mut terminal = TerminalGuard::enter()?;
@@ -1115,6 +1288,7 @@ pub fn run_tui(cli_keymap_path: Option<PathBuf>, debug: bool) -> Result<(), Stri
         tab: TuiTab::Buttons,
         button_index: 0,
         stick_side_right: false,
+        rule_index: 0,
         pref_index: 0,
         edit: EditMode::None,
         notice,

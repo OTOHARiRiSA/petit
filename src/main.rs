@@ -1,5 +1,6 @@
 mod config;
 mod engine;
+mod foreground;
 mod gui;
 mod i18n;
 mod input;
