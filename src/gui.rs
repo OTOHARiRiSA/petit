@@ -60,6 +60,7 @@ struct CaptureState {
 #[derive(Default)]
 struct TourTargets {
     builtin_profiles: Option<egui::Rect>,
+    toml_tab: Option<egui::Rect>,
     first_binding: Option<egui::Rect>,
     save_apply: Option<egui::Rect>,
     fast_switch_enable: Option<egui::Rect>,
@@ -734,7 +735,11 @@ impl PetitApp {
                 (Tab::FastSwitch, t.tab_fast_switch),
                 (Tab::TomlPreview, t.tab_toml),
             ] {
-                if ui.selectable_value(&mut self.tab, tab_id, label).clicked() {
+                let resp = ui.selectable_value(&mut self.tab, tab_id, label);
+                if tab_id == Tab::TomlPreview {
+                    self.tour_targets.toml_tab = Some(resp.rect);
+                }
+                if resp.clicked() {
                     self.finish_capture(None);
                 }
             }
@@ -1629,7 +1634,7 @@ impl PetitApp {
     }
 
     fn render_onboarding_overlay(&mut self, ctx: &egui::Context) {
-        const TOTAL_STEPS: usize = 5;
+        const TOTAL_STEPS: usize = 6;
         let Some(step) = self.onboarding_step else {
             return;
         };
@@ -1642,9 +1647,10 @@ impl PetitApp {
 
         let target_rect = match step {
             0 => self.tour_targets.builtin_profiles,
-            1 => self.tour_targets.first_binding,
-            2 => self.tour_targets.save_apply,
-            3 => self.tour_targets.fast_switch_enable,
+            1 => self.tour_targets.toml_tab,
+            2 => self.tour_targets.first_binding,
+            3 => self.tour_targets.save_apply,
+            4 => self.tour_targets.fast_switch_enable,
             _ => self.tour_targets.toggle_mapping,
         };
 
@@ -1725,8 +1731,13 @@ impl PetitApp {
             });
 
         // 2. Compute floating Callout (Coach Mark) placement near spotlight
-        let card_w = 370.0_f32.min((screen.width() - 32.0).max(260.0));
-        let est_card_h = if step == 0 { 195.0 } else { 155.0 };
+        let desired_w: f32 = if step == 1 { 430.0 } else { 370.0 };
+        let card_w = desired_w.min((screen.width() - 32.0).max(260.0));
+        let est_card_h = match step {
+            0 => 195.0,
+            1 => 275.0,
+            _ => 155.0,
+        };
         let arrow_gap = 34.0;
         let place_below = (screen.max.y - spot.max.y) >= (est_card_h + arrow_gap + 14.0);
 
@@ -1742,9 +1753,10 @@ impl PetitApp {
         let t = loc.text();
         let (title, body) = match step {
             0 => (t.ob_step1_title, t.ob_step1_body),
-            1 => (t.ob_step2_title, t.ob_step2_body),
-            2 => (t.ob_step3_title, t.ob_step3_body),
-            3 => (t.ob_step4_title, t.ob_step4_body),
+            1 => (t.ob_default_cfg_title, t.ob_default_cfg_body),
+            2 => (t.ob_step2_title, t.ob_step2_body),
+            3 => (t.ob_step3_title, t.ob_step3_body),
+            4 => (t.ob_step4_title, t.ob_step4_body),
             _ => (t.ob_step5_title, t.ob_step5_body),
         };
 
@@ -1817,6 +1829,22 @@ impl PetitApp {
                                     }
                                 }
                             });
+                        }
+
+                        // Step 1 default Desktop config cheatsheet table
+                        if step == 1 {
+                            ui.add_space(8.0);
+                            egui::Grid::new("onboarding_default_cfg_grid")
+                                .num_columns(2)
+                                .spacing([14.0, 4.0])
+                                .striped(true)
+                                .show(ui, |ui| {
+                                    for &(pad, action) in t.ob_default_cfg_rows {
+                                        ui.label(RichText::new(pad).strong().small());
+                                        ui.label(RichText::new(action).monospace().small());
+                                        ui.end_row();
+                                    }
+                                });
                         }
 
                         ui.add_space(10.0);
@@ -1904,7 +1932,8 @@ impl eframe::App for PetitApp {
         // Ensure the active tab matches the current spotlight tour step
         if let Some(step) = self.onboarding_step {
             let desired_tab = match step {
-                3 => Tab::FastSwitch,
+                1 => Tab::TomlPreview,
+                4 => Tab::FastSwitch,
                 _ => Tab::Buttons,
             };
             self.tab = desired_tab;
