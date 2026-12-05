@@ -1112,10 +1112,12 @@ mod tests {
             PathBuf::from("my_game.toml")
         );
         assert!(parsed.switch_rules[0].matches(&ForegroundApp {
+            pid: 1234,
             process_name: "Chrome.exe".to_string(),
             window_title: "Music - YouTube - Google Chrome".to_string(),
         }));
         assert!(!parsed.switch_rules[0].matches(&ForegroundApp {
+            pid: 5678,
             process_name: "notepad.exe".to_string(),
             window_title: "YouTube notes".to_string(),
         }));

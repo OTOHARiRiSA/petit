@@ -164,10 +164,11 @@ impl MapperEngine {
                 // Foreground window detection & Mode Fast Switch
                 if force_switch_eval || last_fg_poll.elapsed() >= FOREGROUND_POLL_INTERVAL {
                     last_fg_poll = Instant::now();
+                    let self_pid = std::process::id();
                     let fg = foreground::get_foreground_app();
                     let is_self = fg
                         .as_ref()
-                        .is_some_and(|a| is_self_process(&a.process_name));
+                        .is_some_and(|a| a.pid == self_pid || is_self_process(&a.process_name));
 
                     if let Ok(mut st) = status_bg.lock() {
                         st.foreground_app = fg.clone();
