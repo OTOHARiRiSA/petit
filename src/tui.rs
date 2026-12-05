@@ -17,8 +17,8 @@ use ratatui::widgets::{
 use ratatui::{Frame, Terminal};
 
 use crate::config::{
-    AppConfig, BUTTON_SPECS, Config, RawConfig, StickConfig, SwitchRule, ThemePreference,
-    parse_action,
+    AppConfig, BUTTON_SPECS, BuiltinProfile, Config, RawConfig, StickConfig, SwitchRule,
+    ThemePreference, parse_action,
 };
 use crate::engine::{EngineStatus, MapperEngine};
 use crate::i18n::{Locale, Strings};
@@ -473,15 +473,15 @@ impl TuiApp {
                             name: stem.to_string(),
                             process: ext.process_name.clone(),
                             title_contains: String::new(),
-                            config_path: format!("{stem}.toml"),
+                            config_path: BuiltinProfile::Disabled.token().to_string(),
                             enabled: true,
                         }
                     } else {
                         SwitchRule {
-                            name: "Browser".to_string(),
-                            process: "chrome.exe".to_string(),
+                            name: "Game".to_string(),
+                            process: "game.exe".to_string(),
                             title_contains: String::new(),
-                            config_path: "browser.toml".to_string(),
+                            config_path: BuiltinProfile::Disabled.token().to_string(),
                             enabled: true,
                         }
                     };
@@ -492,6 +492,21 @@ impl TuiApp {
                         self.app_config.auto_switch_enabled,
                         self.app_config.switch_rules.clone(),
                     );
+                }
+                KeyCode::Char('p') => {
+                    if let Some(rule) = self.app_config.switch_rules.get_mut(self.rule_index) {
+                        let next = match BuiltinProfile::parse_token(&rule.config_path) {
+                            Some(BuiltinProfile::Disabled) => BuiltinProfile::Desktop,
+                            Some(BuiltinProfile::Desktop) => BuiltinProfile::Navigation,
+                            Some(BuiltinProfile::Navigation) | None => BuiltinProfile::Disabled,
+                        };
+                        rule.config_path = next.token().to_string();
+                        self.save_app_config();
+                        self.engine.update_switch_rules(
+                            self.app_config.auto_switch_enabled,
+                            self.app_config.switch_rules.clone(),
+                        );
+                    }
                 }
                 KeyCode::Char('d') | KeyCode::Delete => {
                     if self.rule_index < self.app_config.switch_rules.len() {
@@ -956,7 +971,7 @@ impl TuiApp {
         };
         let list = List::new(items).block(
             Block::default()
-                .title(" Rules (↑/↓: Select, Enter: Toggle, n: New from Last App, d: Delete) ")
+                .title(" Rules (↑/↓: Select, Enter: Toggle, p: Cycle Profile, n: New, d: Delete) ")
                 .borders(Borders::ALL),
         );
         f.render_widget(list, rows[1]);

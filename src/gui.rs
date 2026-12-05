@@ -7,8 +7,8 @@ use eframe::egui::{
 };
 
 use crate::config::{
-    AppConfig, BUTTON_SPECS, Config, RawConfig, StickConfig, SwitchRule, ThemePreference,
-    parse_action,
+    AppConfig, BUTTON_SPECS, BuiltinProfile, Config, RawConfig, StickConfig, SwitchRule,
+    ThemePreference, parse_action,
 };
 use crate::engine::{EngineStatus, MapperEngine};
 use crate::i18n::{Locale, Strings};
@@ -644,6 +644,28 @@ impl PetitApp {
             if ui.button(t.btn_reset_default).clicked() {
                 self.reset_default();
             }
+            ui.menu_button(t.menu_builtin_profiles, |ui| {
+                if ui.button(t.profile_desktop_label).clicked() {
+                    self.finish_capture(None);
+                    self.raw = RawConfig::desktop_preset();
+                    self.apply_config(false);
+                    self.engine.set_enabled(true);
+                    ui.close();
+                }
+                if ui.button(t.profile_navigation_label).clicked() {
+                    self.finish_capture(None);
+                    self.raw = RawConfig::navigation_preset();
+                    self.apply_config(false);
+                    self.engine.set_enabled(true);
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button(t.profile_disabled_label).clicked() {
+                    self.finish_capture(None);
+                    self.engine.set_enabled(false);
+                    ui.close();
+                }
+            });
             if self.is_dirty() {
                 let unsaved_color = if dark {
                     Color32::from_rgb(245, 190, 90)
@@ -1168,7 +1190,7 @@ impl PetitApp {
                                 name: stem.to_string(),
                                 process: ext.process_name.clone(),
                                 title_contains: String::new(),
-                                config_path: format!("{stem}.toml"),
+                                config_path: BuiltinProfile::Disabled.token().to_string(),
                                 enabled: true,
                             });
                         }
@@ -1216,17 +1238,42 @@ impl PetitApp {
                                     egui::TextEdit::singleline(&mut rule.title_contains)
                                         .hint_text("YouTube"),
                                 );
-                                ui.add_sized(
-                                    [165.0, 22.0],
-                                    egui::TextEdit::singleline(&mut rule.config_path)
-                                        .hint_text("browser.toml"),
-                                );
+                                ui.horizontal(|ui| {
+                                    ui.add_sized(
+                                        [145.0, 22.0],
+                                        egui::TextEdit::singleline(&mut rule.config_path)
+                                            .hint_text("builtin:disabled / game.toml"),
+                                    );
+                                    ui.menu_button("▾", |ui| {
+                                        for (label, tok) in [
+                                            (
+                                                t.profile_desktop_label,
+                                                BuiltinProfile::Desktop.token(),
+                                            ),
+                                            (
+                                                t.profile_navigation_label,
+                                                BuiltinProfile::Navigation.token(),
+                                            ),
+                                            (
+                                                t.profile_disabled_label,
+                                                BuiltinProfile::Disabled.token(),
+                                            ),
+                                        ] {
+                                            if ui.button(label).clicked() {
+                                                rule.config_path = tok.to_string();
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                                });
 
-                                // File existence indicator
+                                // File existence or built-in profile indicator
                                 let p = rule.config_path.trim();
                                 if p.is_empty() {
                                     ui.label(RichText::new("—").weak());
-                                } else if std::path::Path::new(p).exists() {
+                                } else if BuiltinProfile::parse_token(p).is_some()
+                                    || std::path::Path::new(p).exists()
+                                {
                                     ui.label(
                                         RichText::new("✓")
                                             .color(Color32::from_rgb(65, 195, 115)),

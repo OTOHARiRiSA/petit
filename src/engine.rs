@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gilrs::{Event, EventType, Gilrs};
 
-use crate::config::{Config, SwitchRule};
+use crate::config::{BuiltinProfile, Config, SwitchRule};
 use crate::foreground::{self, ForegroundApp};
 use crate::input::EnigoSimulator;
 use crate::mapper::Mapper;
@@ -56,6 +56,7 @@ pub enum EngineCommand {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ActiveSlot {
     Default,
+    Builtin(BuiltinProfile),
     RulePath(PathBuf),
 }
 
@@ -108,6 +109,7 @@ impl MapperEngine {
             let mut mapper = Mapper::new(initial_config, sim);
 
             let mut switch_enabled = auto_switch_enabled;
+            let mut switch_suspended = false;
             let mut rules = switch_rules;
             let mut active_slot = ActiveSlot::Default;
             let mut profile_cache: HashMap<PathBuf, (Option<SystemTime>, Config)> = HashMap::new();
@@ -179,6 +181,7 @@ impl MapperEngine {
                     if !switch_enabled {
                         if active_slot != ActiveSlot::Default {
                             active_slot = ActiveSlot::Default;
+                            switch_suspended = false;
                             poll_rate_hz = default_config.general.poll_rate_hz;
                             gamepad_index = default_config.general.gamepad_index;
                             log_events = default_config.general.log_events;
@@ -196,33 +199,71 @@ impl MapperEngine {
 
                         match matched_rule {
                             Some(rule) => {
-                                let target_path = PathBuf::from(rule.config_path.trim());
-                                let desired_slot = ActiveSlot::RulePath(target_path.clone());
-                                if active_slot != desired_slot {
-                                    match load_cached_profile(&target_path, &mut profile_cache) {
-                                        Ok(cfg) => {
-                                            poll_rate_hz = cfg.general.poll_rate_hz;
-                                            gamepad_index = cfg.general.gamepad_index;
-                                            log_events = cfg.general.log_events;
-                                            mapper.update_config(cfg);
-                                            active_slot = desired_slot;
-                                            let label = format!(
-                                                "{} ({})",
-                                                rule.display_label(),
-                                                target_path.display()
-                                            );
-                                            if let Ok(mut st) = status_bg.lock() {
-                                                st.active_switch_profile = Some(label.clone());
-                                                st.switch_error = None;
-                                                push_event(
-                                                    &mut st,
-                                                    &format!("[switch] -> {label}"),
-                                                );
+                                if let Some(builtin) = BuiltinProfile::parse_token(&rule.config_path)
+                                {
+                                    let desired_slot = ActiveSlot::Builtin(builtin);
+                                    if active_slot != desired_slot {
+                                        active_slot = desired_slot;
+                                        match builtin {
+                                            BuiltinProfile::Disabled => {
+                                                switch_suspended = true;
+                                                mapper.reset_all();
+                                            }
+                                            BuiltinProfile::Desktop
+                                            | BuiltinProfile::Navigation => {
+                                                switch_suspended = false;
+                                                if let Ok(cfg) =
+                                                    Config::try_from_raw(builtin.raw_config())
+                                                {
+                                                    poll_rate_hz = cfg.general.poll_rate_hz;
+                                                    gamepad_index = cfg.general.gamepad_index;
+                                                    log_events = cfg.general.log_events;
+                                                    mapper.update_config(cfg);
+                                                }
                                             }
                                         }
-                                        Err(err) => {
-                                            if let Ok(mut st) = status_bg.lock() {
-                                                st.switch_error = Some(err);
+                                        let label = format!(
+                                            "{} ({})",
+                                            rule.display_label(),
+                                            builtin.token()
+                                        );
+                                        if let Ok(mut st) = status_bg.lock() {
+                                            st.active_switch_profile = Some(label.clone());
+                                            st.switch_error = None;
+                                            push_event(&mut st, &format!("[switch] -> {label}"));
+                                        }
+                                    }
+                                } else {
+                                    let target_path = PathBuf::from(rule.config_path.trim());
+                                    let desired_slot = ActiveSlot::RulePath(target_path.clone());
+                                    if active_slot != desired_slot {
+                                        match load_cached_profile(&target_path, &mut profile_cache)
+                                        {
+                                            Ok(cfg) => {
+                                                switch_suspended = false;
+                                                poll_rate_hz = cfg.general.poll_rate_hz;
+                                                gamepad_index = cfg.general.gamepad_index;
+                                                log_events = cfg.general.log_events;
+                                                mapper.update_config(cfg);
+                                                active_slot = desired_slot;
+                                                let label = format!(
+                                                    "{} ({})",
+                                                    rule.display_label(),
+                                                    target_path.display()
+                                                );
+                                                if let Ok(mut st) = status_bg.lock() {
+                                                    st.active_switch_profile = Some(label.clone());
+                                                    st.switch_error = None;
+                                                    push_event(
+                                                        &mut st,
+                                                        &format!("[switch] -> {label}"),
+                                                    );
+                                                }
+                                            }
+                                            Err(err) => {
+                                                if let Ok(mut st) = status_bg.lock() {
+                                                    st.switch_error = Some(err);
+                                                }
                                             }
                                         }
                                     }
@@ -231,6 +272,7 @@ impl MapperEngine {
                             None => {
                                 if active_slot != ActiveSlot::Default {
                                     active_slot = ActiveSlot::Default;
+                                    switch_suspended = false;
                                     poll_rate_hz = default_config.general.poll_rate_hz;
                                     gamepad_index = default_config.general.gamepad_index;
                                     log_events = default_config.general.log_events;
@@ -272,7 +314,8 @@ impl MapperEngine {
                         }
                     }
 
-                    if enabled {
+                    let mapping_active = enabled && !switch_suspended;
+                    if mapping_active {
                         mapper.handle_event(event);
                     } else if matches!(event, EventType::Disconnected) {
                         mapper.reset_all();
@@ -288,7 +331,7 @@ impl MapperEngine {
                 let dt = now.duration_since(last_tick).as_secs_f32();
                 last_tick = now;
 
-                if enabled {
+                if enabled && !switch_suspended {
                     mapper.tick(dt);
                 }
 

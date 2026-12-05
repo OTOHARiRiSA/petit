@@ -48,6 +48,10 @@ pub struct Strings {
     pub btn_apply: &'static str,
     pub btn_save_apply: &'static str,
     pub btn_reset_default: &'static str,
+    pub menu_builtin_profiles: &'static str,
+    pub profile_desktop_label: &'static str,
+    pub profile_navigation_label: &'static str,
+    pub profile_disabled_label: &'static str,
     pub badge_unsaved: &'static str,
 
     // Tabs
@@ -301,6 +305,10 @@ static ZH_CN: Strings = Strings {
     btn_apply: "应用",
     btn_save_apply: "保存并应用",
     btn_reset_default: "重置默认",
+    menu_builtin_profiles: "内置方案 ▾",
+    profile_desktop_label: "Desktop（通用键鼠操作）",
+    profile_navigation_label: "Navigation（焦点导航 / Game Bar 风格）",
+    profile_disabled_label: "Disabled（停止映射，交还原生手柄）",
     badge_unsaved: "● 未保存",
 
     tab_buttons: "按键映射",
@@ -457,6 +465,10 @@ static JA_JP: Strings = Strings {
     btn_apply: "適用",
     btn_save_apply: "保存して適用",
     btn_reset_default: "既定に戻す",
+    menu_builtin_profiles: "内蔵プロファイル ▾",
+    profile_desktop_label: "Desktop（汎用マウス＆キーボード）",
+    profile_navigation_label: "Navigation（フォーカス移動 / Game Bar 風）",
+    profile_disabled_label: "Disabled（マッピング停止・ネイティブ入力）",
     badge_unsaved: "● 未保存",
 
     tab_buttons: "ボタン設定",
@@ -613,6 +625,10 @@ static EN_US: Strings = Strings {
     btn_apply: "Apply",
     btn_save_apply: "Save & Apply",
     btn_reset_default: "Reset Default",
+    menu_builtin_profiles: "Profiles ▾",
+    profile_desktop_label: "Desktop (General Mouse & Keyboard)",
+    profile_navigation_label: "Navigation (Game Bar Focus Nav)",
+    profile_disabled_label: "Disabled (Pass-through Native Gamepad)",
     badge_unsaved: "● Unsaved",
 
     tab_buttons: "Buttons",

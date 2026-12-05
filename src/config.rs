@@ -35,6 +35,42 @@ pub const BUTTON_SPECS: &[(&str, &str, &str)] = &[
     ("Mode", "Guide / Home", "Menu & Sticks"),
 ];
 
+/// Built-in profiles that can be loaded directly or targeted by Fast Switch rules
+/// via `builtin:desktop`, `builtin:navigation`, and `builtin:disabled`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltinProfile {
+    Desktop,
+    Navigation,
+    Disabled,
+}
+
+impl BuiltinProfile {
+    pub fn token(self) -> &'static str {
+        match self {
+            BuiltinProfile::Desktop => "builtin:desktop",
+            BuiltinProfile::Navigation => "builtin:navigation",
+            BuiltinProfile::Disabled => "builtin:disabled",
+        }
+    }
+
+    pub fn parse_token(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "builtin:desktop" | "desktop" => Some(BuiltinProfile::Desktop),
+            "builtin:navigation" | "navigation" => Some(BuiltinProfile::Navigation),
+            "builtin:disabled" | "disabled" => Some(BuiltinProfile::Disabled),
+            _ => None,
+        }
+    }
+
+    pub fn raw_config(self) -> RawConfig {
+        match self {
+            BuiltinProfile::Desktop => RawConfig::desktop_preset(),
+            BuiltinProfile::Navigation => RawConfig::navigation_preset(),
+            BuiltinProfile::Disabled => RawConfig::default(),
+        }
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -269,9 +305,19 @@ impl Default for RawConfig {
 }
 
 impl RawConfig {
-    /// Returns the recommended starter configuration (WASD left stick, mouse right stick, etc.).
+    /// Returns the recommended starter configuration (`Desktop` profile).
     pub fn recommended() -> Self {
-        Self::from_toml_str(DEFAULT_CONFIG_TEMPLATE).unwrap_or_default()
+        Self::desktop_preset()
+    }
+
+    /// Built-in `Desktop` profile: general mouse & keyboard desktop control.
+    pub fn desktop_preset() -> Self {
+        Self::from_toml_str(DESKTOP_PROFILE_TEMPLATE).unwrap_or_default()
+    }
+
+    /// Built-in `Navigation` profile: Game Bar style focus navigation.
+    pub fn navigation_preset() -> Self {
+        Self::from_toml_str(NAVIGATION_PROFILE_TEMPLATE).unwrap_or_default()
     }
 
     pub fn from_file(path: &Path) -> Result<Self, ConfigError> {
@@ -867,67 +913,115 @@ fn normalize_ident(s: &str) -> String {
         .collect()
 }
 
-/// Default example configuration template used by `--init` and GUI defaults.
-pub const DEFAULT_CONFIG_TEMPLATE: &str = r#"# petit configuration file
+/// Default example configuration template (`Desktop` profile) used by `--init` and GUI defaults.
+pub const DEFAULT_CONFIG_TEMPLATE: &str = DESKTOP_PROFILE_TEMPLATE;
+
+pub const DESKTOP_PROFILE_TEMPLATE: &str = r#"# petit - Desktop Profile (General Mouse & Keyboard Control)
 
 [general]
-# Update rate in Hz for smooth analog stick mouse/scroll movement
 poll_rate_hz = 120
-# Default analog stick deadzone (0.0 .. 0.99)
 deadzone = 0.15
-# Optional: bind to a specific gamepad index (0, 1, ...). Omit to use all gamepads.
-# gamepad_index = 0
-# Set true to print gamepad events to the console (useful for finding button names)
 log_events = false
 
 [triggers]
-# Threshold (0.0 .. 1.0] for analog triggers (LT / RT)
 threshold = 0.25
 
-# Left stick -> WASD movement
+# Left stick -> Scroll wheel
 [left_stick]
-mode = "keys"
-deadzone = 0.20
-up = "key:w"
-down = "key:s"
-left = "key:a"
-right = "key:d"
+mode = "scroll"
+deadzone = 0.18
+speed = 14.0
+invert_x = false
+invert_y = false
 
 # Right stick -> Mouse cursor movement
 [right_stick]
 mode = "mouse"
 deadzone = 0.12
-# Maximum cursor speed in pixels/second
 sensitivity = 900.0
-# Response curve exponent (>= 1.0 gives finer precision near the center)
 curve = 1.6
 invert_x = false
 invert_y = false
 
 [buttons]
-# Face buttons (Xbox: A/B/X/Y, PlayStation: Cross/Circle/Square/Triangle)
-South = "key:space"
-East = "key:ctrl"
-West = "key:r"
-North = "key:e"
+# Face buttons (A=Enter, B=Esc, X=Backspace, Y=Space)
+South = "key:enter"
+East = "key:esc"
+West = "key:backspace"
+North = "key:space"
 
-# Shoulders & triggers
-LeftTrigger = "key:shift"
+# Shoulders & triggers (LB=Shift+Tab, RB=Tab, LT=Right Click, RT=Left Click)
+LeftTrigger = "combo:shift+tab"
 RightTrigger = "key:tab"
 LeftTrigger2 = "mouse:right"
 RightTrigger2 = "mouse:left"
 
-# Stick clicks
-LeftThumb = "key:lshift"
-RightThumb = "mouse:middle"
+# Stick clicks (L3=Middle Click, R3=Left Click)
+LeftThumb = "mouse:middle"
+RightThumb = "mouse:left"
 
-# Menu buttons
-Start = "key:esc"
+# Menu buttons (View=Alt+Tab, Menu=Win; Guide is reserved for the OS)
 Select = "combo:alt+tab"
+Start = "key:win"
 
-# D-Pad
-DPadUp = "scroll:up"
-DPadDown = "scroll:down"
+# D-Pad -> Arrow keys
+DPadUp = "key:up"
+DPadDown = "key:down"
+DPadLeft = "key:left"
+DPadRight = "key:right"
+"#;
+
+pub const NAVIGATION_PROFILE_TEMPLATE: &str = r#"# petit - Navigation Profile (Game Bar Style Focus Navigation)
+
+[general]
+poll_rate_hz = 120
+deadzone = 0.18
+log_events = false
+
+[triggers]
+threshold = 0.25
+
+# Left stick -> Arrow key focus navigation
+[left_stick]
+mode = "keys"
+deadzone = 0.22
+up = "key:up"
+down = "key:down"
+left = "key:left"
+right = "key:right"
+
+# Right stick -> Scroll wheel
+[right_stick]
+mode = "scroll"
+deadzone = 0.18
+speed = 14.0
+invert_x = false
+invert_y = false
+
+[buttons]
+# Face buttons (A=Enter, B=Esc, X=Backspace, Y=Space)
+South = "key:enter"
+East = "key:esc"
+West = "key:backspace"
+North = "key:space"
+
+# Shoulders & triggers (LB=Shift+Tab, RB=Tab, LT=PageUp, RT=PageDown)
+LeftTrigger = "combo:shift+tab"
+RightTrigger = "key:tab"
+LeftTrigger2 = "key:pageup"
+RightTrigger2 = "key:pagedown"
+
+# Stick clicks
+LeftThumb = "key:home"
+RightThumb = "key:end"
+
+# Menu buttons (View=Alt+Tab, Menu=Win; Guide is reserved for the OS)
+Select = "combo:alt+tab"
+Start = "key:win"
+
+# D-Pad -> Arrow keys
+DPadUp = "key:up"
+DPadDown = "key:down"
 DPadLeft = "key:left"
 DPadRight = "key:right"
 "#;
@@ -942,7 +1036,23 @@ mod tests {
         assert_eq!(cfg.general.poll_rate_hz, 120);
         assert_eq!(
             cfg.buttons.get(&GamepadButton::South),
+            Some(&Action::Key(KeyName::Enter))
+        );
+        assert_eq!(
+            cfg.buttons.get(&GamepadButton::East),
+            Some(&Action::Key(KeyName::Escape))
+        );
+        assert_eq!(
+            cfg.buttons.get(&GamepadButton::West),
+            Some(&Action::Key(KeyName::Backspace))
+        );
+        assert_eq!(
+            cfg.buttons.get(&GamepadButton::North),
             Some(&Action::Key(KeyName::Space))
+        );
+        assert_eq!(
+            cfg.buttons.get(&GamepadButton::LeftTrigger),
+            Some(&Action::Combo(vec![KeyName::Shift, KeyName::Tab]))
         );
         assert_eq!(
             cfg.buttons.get(&GamepadButton::RightTrigger2),
@@ -951,6 +1061,17 @@ mod tests {
         assert_eq!(
             cfg.buttons.get(&GamepadButton::Select),
             Some(&Action::Combo(vec![KeyName::Alt, KeyName::Tab]))
+        );
+        assert_eq!(
+            cfg.buttons.get(&GamepadButton::Start),
+            Some(&Action::Key(KeyName::Meta))
+        );
+        assert!(!cfg.buttons.contains_key(&GamepadButton::Mode));
+
+        let nav = Config::try_from_raw(RawConfig::navigation_preset()).expect("navigation valid");
+        assert_eq!(
+            nav.buttons.get(&GamepadButton::LeftTrigger2),
+            Some(&Action::Key(KeyName::PageUp))
         );
     }
 
