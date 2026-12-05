@@ -1,5 +1,5 @@
-# padmapper 配置範例
-# 複製為 config.toml 後直接執行 `cargo run` 或 `padmapper config.toml`
+# petit 配置範例
+# 複製為 config.toml 後直接執行 `cargo run` 開啟 GUI，或 `petit --headless config.toml` 以命令列執行
 
 [general]
 # 主迴圈更新頻率（Hz），用於平滑的搖桿滑鼠與滾輪移動

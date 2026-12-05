@@ -1,20 +1,45 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::fs;
 use std::path::Path;
 
 use gilrs::Button as GamepadButton;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-/// Top-level TOML configuration for padmapper.
-#[derive(Debug, Clone, Deserialize)]
+/// Canonical gamepad button metadata: (config key, human-friendly label, group).
+pub const BUTTON_SPECS: &[(&str, &str, &str)] = &[
+    // Face buttons
+    ("South", "South (A / Cross)", "Face"),
+    ("East", "East (B / Circle)", "Face"),
+    ("West", "West (X / Square)", "Face"),
+    ("North", "North (Y / Triangle)", "Face"),
+    // Shoulders & Triggers
+    ("LeftTrigger", "LB / L1", "Triggers"),
+    ("RightTrigger", "RB / R1", "Triggers"),
+    ("LeftTrigger2", "LT / L2", "Triggers"),
+    ("RightTrigger2", "RT / R2", "Triggers"),
+    // D-Pad
+    ("DPadUp", "D-Pad Up", "D-Pad"),
+    ("DPadDown", "D-Pad Down", "D-Pad"),
+    ("DPadLeft", "D-Pad Left", "D-Pad"),
+    ("DPadRight", "D-Pad Right", "D-Pad"),
+    // Menu & Sticks
+    ("LeftThumb", "L3 (Left Stick Click)", "Menu & Sticks"),
+    ("RightThumb", "R3 (Right Stick Click)", "Menu & Sticks"),
+    ("Start", "Start / Menu", "Menu & Sticks"),
+    ("Select", "Select / View", "Menu & Sticks"),
+    ("Mode", "Guide / Home", "Menu & Sticks"),
+];
+
+/// Top-level TOML configuration for petit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RawConfig {
     pub general: GeneralConfig,
     pub triggers: TriggerConfig,
     pub left_stick: StickConfig,
     pub right_stick: StickConfig,
-    pub buttons: HashMap<String, String>,
+    pub buttons: BTreeMap<String, String>,
 }
 
 impl Default for RawConfig {
@@ -24,12 +49,49 @@ impl Default for RawConfig {
             triggers: TriggerConfig::default(),
             left_stick: StickConfig::default(),
             right_stick: StickConfig::default(),
-            buttons: HashMap::new(),
+            buttons: BTreeMap::new(),
         }
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+impl RawConfig {
+    /// Returns the recommended starter configuration (WASD left stick, mouse right stick, etc.).
+    pub fn recommended() -> Self {
+        Self::from_toml_str(DEFAULT_CONFIG_TEMPLATE).unwrap_or_default()
+    }
+
+    pub fn from_file(path: &Path) -> Result<Self, ConfigError> {
+        let content = fs::read_to_string(path).map_err(|e| {
+            ConfigError(format!(
+                "Failed to read config file '{}': {e}",
+                path.display()
+            ))
+        })?;
+        Self::from_toml_str(&content)
+    }
+
+    pub fn from_toml_str(content: &str) -> Result<Self, ConfigError> {
+        toml::from_str(content)
+            .map_err(|e| ConfigError(format!("Failed to parse TOML config: {e}")))
+    }
+
+    pub fn to_toml_string(&self) -> Result<String, ConfigError> {
+        toml::to_string_pretty(self)
+            .map_err(|e| ConfigError(format!("Failed to serialize TOML config: {e}")))
+    }
+
+    pub fn save_to_file(&self, path: &Path) -> Result<(), ConfigError> {
+        let toml_str = self.to_toml_string()?;
+        fs::write(path, toml_str).map_err(|e| {
+            ConfigError(format!(
+                "Failed to write config file '{}': {e}",
+                path.display()
+            ))
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeneralConfig {
     /// Main loop update frequency in Hz (used for smooth stick-to-mouse / scroll updates).
@@ -53,7 +115,7 @@ impl Default for GeneralConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TriggerConfig {
     /// Activation threshold for analog triggers (LeftZ / RightZ / LT2 / RT2) in (0.0, 1.0].
@@ -66,7 +128,7 @@ impl Default for TriggerConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum StickConfig {
     None,
@@ -230,22 +292,17 @@ impl std::error::Error for ConfigError {}
 
 impl Config {
     pub fn from_file(path: &Path) -> Result<Self, ConfigError> {
-        let content = fs::read_to_string(path).map_err(|e| {
-            ConfigError(format!(
-                "Failed to read config file '{}': {e}",
-                path.display()
-            ))
-        })?;
-        Self::from_toml_str(&content)
-    }
-
-    pub fn from_toml_str(content: &str) -> Result<Self, ConfigError> {
-        let raw: RawConfig = toml::from_str(content)
-            .map_err(|e| ConfigError(format!("Failed to parse TOML config: {e}")))?;
+        let raw = RawConfig::from_file(path)?;
         Self::try_from_raw(raw)
     }
 
-    fn try_from_raw(raw: RawConfig) -> Result<Self, ConfigError> {
+    #[cfg(test)]
+    pub fn from_toml_str(content: &str) -> Result<Self, ConfigError> {
+        let raw = RawConfig::from_toml_str(content)?;
+        Self::try_from_raw(raw)
+    }
+
+    pub fn try_from_raw(raw: RawConfig) -> Result<Self, ConfigError> {
         if raw.general.poll_rate_hz == 0 || raw.general.poll_rate_hz > 1000 {
             return Err(ConfigError(format!(
                 "general.poll_rate_hz must be between 1 and 1000, got {}",
@@ -267,6 +324,9 @@ impl Config {
 
         let mut buttons = HashMap::new();
         for (btn_str, act_str) in raw.buttons {
+            if act_str.trim().is_empty() {
+                continue;
+            }
             let button = parse_gamepad_button(&btn_str).ok_or_else(|| {
                 ConfigError(format!(
                     "Unknown gamepad button '{btn_str}' in [buttons]"
@@ -404,6 +464,31 @@ pub fn parse_gamepad_button(s: &str) -> Option<GamepadButton> {
         "dpadleft" | "left" => Some(GamepadButton::DPadLeft),
         "dpadright" | "right" => Some(GamepadButton::DPadRight),
         _ => None,
+    }
+}
+
+pub fn canonical_button_name(btn: GamepadButton) -> &'static str {
+    match btn {
+        GamepadButton::South => "South",
+        GamepadButton::East => "East",
+        GamepadButton::North => "North",
+        GamepadButton::West => "West",
+        GamepadButton::C => "C",
+        GamepadButton::Z => "Z",
+        GamepadButton::LeftTrigger => "LeftTrigger",
+        GamepadButton::LeftTrigger2 => "LeftTrigger2",
+        GamepadButton::RightTrigger => "RightTrigger",
+        GamepadButton::RightTrigger2 => "RightTrigger2",
+        GamepadButton::Select => "Select",
+        GamepadButton::Start => "Start",
+        GamepadButton::Mode => "Mode",
+        GamepadButton::LeftThumb => "LeftThumb",
+        GamepadButton::RightThumb => "RightThumb",
+        GamepadButton::DPadUp => "DPadUp",
+        GamepadButton::DPadDown => "DPadDown",
+        GamepadButton::DPadLeft => "DPadLeft",
+        GamepadButton::DPadRight => "DPadRight",
+        GamepadButton::Unknown => "Unknown",
     }
 }
 
@@ -568,8 +653,8 @@ fn normalize_ident(s: &str) -> String {
         .collect()
 }
 
-/// Default example configuration template used by `--init`.
-pub const DEFAULT_CONFIG_TEMPLATE: &str = r#"# padmapper configuration file
+/// Default example configuration template used by `--init` and GUI defaults.
+pub const DEFAULT_CONFIG_TEMPLATE: &str = r#"# petit configuration file
 
 [general]
 # Update rate in Hz for smooth analog stick mouse/scroll movement
@@ -604,14 +689,6 @@ sensitivity = 900.0
 curve = 1.6
 invert_x = false
 invert_y = false
-
-# Alternative stick mode example:
-# [right_stick]
-# mode = "scroll"
-# deadzone = 0.20
-# speed = 14.0
-# invert_x = false
-# invert_y = false
 
 [buttons]
 # Face buttons (Xbox: A/B/X/Y, PlayStation: Cross/Circle/Square/Triangle)
@@ -661,6 +738,15 @@ mod tests {
             cfg.buttons.get(&GamepadButton::Select),
             Some(&Action::Combo(vec![KeyName::Alt, KeyName::Tab]))
         );
+    }
+
+    #[test]
+    fn roundtrip_serialize_raw_config() {
+        let raw = RawConfig::recommended();
+        let serialized = raw.to_toml_string().expect("serialize");
+        let parsed = RawConfig::from_toml_str(&serialized).expect("re-parse");
+        assert_eq!(raw, parsed);
+        Config::try_from_raw(parsed).expect("validate roundtrip");
     }
 
     #[test]

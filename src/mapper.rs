@@ -106,6 +106,26 @@ impl<S: Simulator> Mapper<S> {
         self.input.release_all();
     }
 
+    /// Hot-reload configuration safely by releasing all currently held inputs first.
+    pub fn update_config(&mut self, config: Config) {
+        self.reset_all();
+        self.config = config;
+    }
+
+    pub fn stick_positions(&self) -> ((f32, f32), (f32, f32)) {
+        (
+            (self.left_stick.x, self.left_stick.y),
+            (self.right_stick.x, self.right_stick.y),
+        )
+    }
+
+    pub fn pressed_button_names(&self) -> Vec<String> {
+        self.pressed_buttons
+            .iter()
+            .map(|b| crate::config::canonical_button_name(*b).to_string())
+            .collect()
+    }
+
     #[cfg(test)]
     pub fn simulator(&self) -> &S {
         self.input.simulator()

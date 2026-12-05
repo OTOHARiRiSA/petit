@@ -1,4 +1,6 @@
 mod config;
+mod engine;
+mod gui;
 mod input;
 mod mapper;
 
@@ -16,7 +18,11 @@ use crate::input::EnigoSimulator;
 use crate::mapper::Mapper;
 
 enum CliCommand {
-    Run {
+    Gui {
+        config_path: PathBuf,
+        debug: bool,
+    },
+    Headless {
         config_path: PathBuf,
         debug: bool,
     },
@@ -32,6 +38,7 @@ fn parse_args() -> Result<CliCommand, String> {
     let args: Vec<String> = env::args().skip(1).collect();
     let mut config_path: Option<PathBuf> = None;
     let mut debug = false;
+    let mut headless = false;
     let mut init = false;
     let mut force = false;
     let mut list = false;
@@ -42,6 +49,7 @@ fn parse_args() -> Result<CliCommand, String> {
             "-h" | "--help" => return Ok(CliCommand::Help),
             "--list" => list = true,
             "--debug" => debug = true,
+            "--headless" => headless = true,
             "--init" => init = true,
             "--force" => force = true,
             "-c" | "--config" => {
@@ -74,25 +82,33 @@ fn parse_args() -> Result<CliCommand, String> {
         return Ok(CliCommand::Init { path, force });
     }
 
-    Ok(CliCommand::Run {
-        config_path: path,
-        debug,
-    })
+    if headless {
+        Ok(CliCommand::Headless {
+            config_path: path,
+            debug,
+        })
+    } else {
+        Ok(CliCommand::Gui {
+            config_path: path,
+            debug,
+        })
+    }
 }
 
 fn print_help() {
     println!(
         "\
-padmapper - Gamepad to Keyboard & Mouse Mapper (TOML configured)
+petit - Gamepad to Keyboard & Mouse Mapper (TOML configured)
 
 USAGE:
-    padmapper [OPTIONS] [CONFIG_PATH]
+    petit [OPTIONS] [CONFIG_PATH]
 
 ARGS:
     [CONFIG_PATH]       Path to TOML config file (default: config.toml)
 
 OPTIONS:
     -c, --config <PATH> Specify TOML config file path
+    --headless          Run in CLI mode without opening the GUI settings window
     --init              Write a default config template to CONFIG_PATH
     --force             Overwrite existing file when used with --init
     --list              List currently connected gamepads and exit
@@ -133,7 +149,7 @@ fn cmd_list() -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_run(config_path: PathBuf, debug: bool) -> Result<(), String> {
+fn cmd_headless(config_path: PathBuf, debug: bool) -> Result<(), String> {
     let mut config = Config::from_file(&config_path).map_err(|e| e.to_string())?;
     if debug {
         config.general.log_events = true;
@@ -146,7 +162,7 @@ fn cmd_run(config_path: PathBuf, debug: bool) -> Result<(), String> {
     let mut gilrs = Gilrs::new().map_err(|e| format!("Failed to initialize gilrs: {e}"))?;
     let sim = EnigoSimulator::new()?;
 
-    println!("padmapper started");
+    println!("petit started (headless)");
     println!("  Config:    {}", config_path.display());
     println!("  Poll rate: {} Hz", poll_rate_hz);
     if let Some(idx) = gamepad_index {
@@ -217,7 +233,8 @@ fn main() {
         }
         Ok(CliCommand::Init { path, force }) => cmd_init(&path, force),
         Ok(CliCommand::List) => cmd_list(),
-        Ok(CliCommand::Run { config_path, debug }) => cmd_run(config_path, debug),
+        Ok(CliCommand::Headless { config_path, debug }) => cmd_headless(config_path, debug),
+        Ok(CliCommand::Gui { config_path, debug }) => gui::run_gui(config_path, debug),
         Err(e) => Err(e),
     };
 
