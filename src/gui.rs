@@ -154,6 +154,11 @@ pub fn run_gui(cli_keymap_path: Option<PathBuf>, debug: bool) -> Result<(), Stri
             apply_theme_and_scale(&cc.egui_ctx, app_config.theme, app_config.ui_scale);
             let initial_theme = app_config.theme;
             let initial_scale = app_config.ui_scale;
+            let initial_onboarding = if app_config.onboarding_completed {
+                None
+            } else {
+                Some(0)
+            };
             Ok(Box::new(PetitApp {
                 app_config_path,
                 app_config,
@@ -168,6 +173,7 @@ pub fn run_gui(cli_keymap_path: Option<PathBuf>, debug: bool) -> Result<(), Stri
                 cancel_capture_rect: None,
                 applied_theme: initial_theme,
                 applied_scale: initial_scale,
+                onboarding_step: initial_onboarding,
             }))
         }),
     )
@@ -262,9 +268,17 @@ struct PetitApp {
     cancel_capture_rect: Option<egui::Rect>,
     applied_theme: ThemePreference,
     applied_scale: f32,
+    onboarding_step: Option<usize>,
 }
 
 impl PetitApp {
+    fn complete_onboarding(&mut self) {
+        self.onboarding_step = None;
+        if !self.app_config.onboarding_completed {
+            self.app_config.onboarding_completed = true;
+            self.save_app_config();
+        }
+    }
     fn locale(&self) -> Locale {
         self.app_config.language
     }
@@ -1581,13 +1595,261 @@ impl PetitApp {
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new(
-                                "Rust · gilrs (Gamepad) · enigo (Keyboard & Mouse) · eframe / egui (GUI) · serde + toml",
+                                "Rust · gilrs (Gamepad) · enigo (Keyboard & Mouse) · eframe / egui (GUI) · ratatui (TUI) · serde + toml",
                             )
                             .monospace()
                             .small(),
                         );
                     });
+
+                ui.add_space(10.0);
+                if ui.button(t.btn_replay_onboarding).clicked() {
+                    self.onboarding_step = Some(0);
+                }
             });
+    }
+
+    fn render_onboarding_modal(&mut self, ctx: &egui::Context, status: &EngineStatus) {
+        const TOTAL_STEPS: usize = 4;
+        let Some(step) = self.onboarding_step else {
+            return;
+        };
+
+        // Allow Esc to skip onboarding immediately
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.complete_onboarding();
+            return;
+        }
+
+        // Subtle dimmed backdrop behind the modal
+        let screen_rect = ctx.content_rect();
+        egui::Area::new(egui::Id::unique("onboarding_backdrop"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen_rect.min)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(screen_rect.size(), Sense::click());
+                ui.painter().rect_filled(
+                    rect,
+                    CornerRadius::ZERO,
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 145),
+                );
+            });
+
+        let loc = self.locale();
+        let t = loc.text();
+        let dark = ctx.global_style().visuals.dark_mode;
+        let mut next_step = Some(step);
+        let mut finish_now = false;
+        let mut save_prefs = false;
+        let mut update_switch = false;
+
+        egui::Window::new(t.ob_window_title)
+            .id(egui::Id::unique("petit_onboarding_modal"))
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .fixed_size(Vec2::new(540.0, 340.0))
+            .show(ctx, |ui| {
+                ui.add_space(4.0);
+
+                // Step content area
+                let content_height = 255.0;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), content_height),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| match step {
+                        0 => {
+                            let brand_color = if dark {
+                                Color32::from_rgb(130, 195, 255)
+                            } else {
+                                Color32::from_rgb(30, 100, 190)
+                            };
+                            ui.label(
+                                RichText::new(t.ob_step1_title)
+                                    .size(20.0)
+                                    .strong()
+                                    .color(brand_color),
+                            );
+                            ui.add_space(8.0);
+                            ui.label(t.ob_step1_body);
+                            ui.add_space(12.0);
+
+                            ui.horizontal(|ui| {
+                                ui.label(t.pref_language);
+                                for l in Locale::ALL {
+                                    if ui
+                                        .selectable_value(
+                                            &mut self.app_config.language,
+                                            l,
+                                            l.display_name(),
+                                        )
+                                        .changed()
+                                    {
+                                        save_prefs = true;
+                                    }
+                                }
+                            });
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.label(t.pref_theme);
+                                if ui
+                                    .selectable_value(
+                                        &mut self.app_config.theme,
+                                        ThemePreference::Dark,
+                                        t.theme_dark,
+                                    )
+                                    .changed()
+                                {
+                                    save_prefs = true;
+                                }
+                                if ui
+                                    .selectable_value(
+                                        &mut self.app_config.theme,
+                                        ThemePreference::Light,
+                                        t.theme_light,
+                                    )
+                                    .changed()
+                                {
+                                    save_prefs = true;
+                                }
+                            });
+
+                            ui.add_space(14.0);
+                            let connected =
+                                status.gamepads.iter().filter(|g| g.connected).count();
+                            let (gp_color, gp_text) = if connected > 0 {
+                                (
+                                    Color32::from_rgb(65, 195, 115),
+                                    format!("● {}", t.connected_gamepads(loc, connected)),
+                                )
+                            } else {
+                                (
+                                    Color32::from_gray(150),
+                                    format!("○ {}", t.no_gamepad),
+                                )
+                            };
+                            ui.label(RichText::new(gp_text).color(gp_color));
+                        }
+                        1 => {
+                            ui.label(RichText::new(t.ob_step2_title).size(18.0).strong());
+                            ui.add_space(6.0);
+                            ui.label(t.ob_step2_body);
+                            ui.add_space(8.0);
+                            for line in t.ob_step2_summary {
+                                ui.label(format!("• {line}"));
+                                ui.add_space(2.0);
+                            }
+                            ui.add_space(10.0);
+                            ui.label(RichText::new(t.ob_step2_pick_hint).small().weak());
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                if ui.button("Desktop").clicked() {
+                                    self.raw = RawConfig::desktop_preset();
+                                    self.apply_config(false);
+                                    self.engine.set_enabled(true);
+                                }
+                                if ui.button("Navigation").clicked() {
+                                    self.raw = RawConfig::navigation_preset();
+                                    self.apply_config(false);
+                                    self.engine.set_enabled(true);
+                                }
+                            });
+                        }
+                        2 => {
+                            ui.label(RichText::new(t.ob_step3_title).size(18.0).strong());
+                            ui.add_space(6.0);
+                            ui.label(t.ob_step3_body);
+                            ui.add_space(10.0);
+                            for line in t.ob_step3_points {
+                                ui.label(format!("• {line}"));
+                                ui.add_space(4.0);
+                            }
+                        }
+                        _ => {
+                            ui.label(RichText::new(t.ob_step4_title).size(18.0).strong());
+                            ui.add_space(6.0);
+                            ui.label(t.ob_step4_body);
+                            ui.add_space(8.0);
+                            for line in t.ob_step4_points {
+                                ui.label(format!("• {line}"));
+                                ui.add_space(3.0);
+                            }
+                            ui.add_space(10.0);
+                            if ui
+                                .checkbox(
+                                    &mut self.app_config.auto_switch_enabled,
+                                    RichText::new(t.fs_enable).strong(),
+                                )
+                                .changed()
+                            {
+                                save_prefs = true;
+                                update_switch = true;
+                            }
+                        }
+                    },
+                );
+
+                ui.separator();
+                ui.add_space(6.0);
+
+                // Footer: Skip | Step Dots | Back & Next/Finish
+                ui.horizontal(|ui| {
+                    if ui.button(t.ob_btn_skip).clicked() {
+                        finish_now = true;
+                    }
+
+                    ui.add_space(16.0);
+                    let mut dots = String::new();
+                    for i in 0..TOTAL_STEPS {
+                        if i > 0 {
+                            dots.push(' ');
+                        }
+                        dots.push(if i == step { '●' } else { '○' });
+                    }
+                    ui.label(
+                        RichText::new(format!("{dots}  ({}/{TOTAL_STEPS})", step + 1))
+                            .small()
+                            .weak(),
+                    );
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if step + 1 < TOTAL_STEPS {
+                            if ui.button(RichText::new(t.ob_btn_next).strong()).clicked() {
+                                let ns = step + 1;
+                                next_step = Some(ns);
+                                if ns == 2 {
+                                    self.tab = Tab::Buttons;
+                                } else if ns == 3 {
+                                    self.tab = Tab::FastSwitch;
+                                }
+                            }
+                        } else if ui.button(RichText::new(t.ob_btn_finish).strong()).clicked() {
+                            finish_now = true;
+                        }
+
+                        if step > 0 && ui.button(t.ob_btn_prev).clicked() {
+                            next_step = Some(step - 1);
+                        }
+                    });
+                });
+            });
+
+        if save_prefs {
+            self.save_app_config();
+        }
+        if update_switch {
+            self.engine.update_switch_rules(
+                self.app_config.auto_switch_enabled,
+                self.app_config.switch_rules.clone(),
+            );
+        }
+
+        if finish_now {
+            self.complete_onboarding();
+        } else {
+            self.onboarding_step = next_step;
+        }
     }
 }
 
@@ -1621,6 +1883,9 @@ impl eframe::App for PetitApp {
             Tab::Preferences => self.render_preferences_tab(ui),
             Tab::About => self.render_about_tab(ui),
         });
+
+        // Show first-run onboarding tutorial modal if active
+        self.render_onboarding_modal(ui.ctx(), &status);
 
         // Keep UI live for stick visualizers and button press indicators
         ui.ctx().request_repaint_after(Duration::from_millis(33));

@@ -163,6 +163,8 @@ pub struct AppConfig {
     pub auto_switch_enabled: bool,
     /// Ordered list of foreground-app fast-switch rules (first match wins).
     pub switch_rules: Vec<SwitchRule>,
+    /// Whether the user has completed or skipped the first-run onboarding tutorial.
+    pub onboarding_completed: bool,
 }
 
 impl Default for AppConfig {
@@ -177,6 +179,7 @@ impl Default for AppConfig {
             last_keymap_path: None,
             auto_switch_enabled: false,
             switch_rules: Vec::new(),
+            onboarding_completed: false,
         }
     }
 }
@@ -1103,6 +1106,7 @@ mod tests {
                 config_path: "browser.toml".to_string(),
                 enabled: true,
             }],
+            onboarding_completed: true,
         };
         let serialized = toml::to_string_pretty(&app).expect("serialize app config");
         let parsed: AppConfig = toml::from_str(&serialized).expect("parse app config");
