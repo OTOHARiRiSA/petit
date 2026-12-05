@@ -20,6 +20,7 @@ Simple. Configurable. Ready to use.
   <img src="https://img.shields.io/badge/Interface-GUI%20%7C%20TUI%20%7C%20CLI-5865F2" alt="GUI TUI CLI" />
   <img src="https://img.shields.io/badge/Platform-Windows-0078D6?logo=windows&logoColor=white" alt="Windows" />
   <img src="https://img.shields.io/badge/i18n-EN%20%7C%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87%20%7C%20%E6%97%A5%E6%9C%AC%E8%AA%9E-2ea44f" alt="i18n" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT" /></a>
 </p>
 
 <p>
@@ -27,7 +28,8 @@ Simple. Configurable. Ready to use.
   <a href="#features">Features</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#philosophy">Philosophy</a> ·
-  <a href="#disclaimer">Disclaimer</a>
+  <a href="#disclaimer">Disclaimer</a> ·
+  <a href="#license">License</a>
 </p>
 
 <br />
@@ -120,6 +122,10 @@ Please respect the rules of any game or application you use it with.
 And, obviously, Petit Planet.
 
 It was supposed to be a little tool, anyway.
+
+## License
+
+Released under the [MIT License](LICENSE).
 
 ---
 

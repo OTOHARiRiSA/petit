@@ -20,6 +20,7 @@
   <img src="https://img.shields.io/badge/Interface-GUI%20%7C%20TUI%20%7C%20CLI-5865F2" alt="GUI TUI CLI" />
   <img src="https://img.shields.io/badge/Platform-Windows-0078D6?logo=windows&logoColor=white" alt="Windows" />
   <img src="https://img.shields.io/badge/i18n-EN%20%7C%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87%20%7C%20%E6%97%A5%E6%9C%AC%E8%AA%9E-2ea44f" alt="i18n" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT" /></a>
 </p>
 
 <p>
@@ -27,7 +28,8 @@
   <a href="#特性">特性</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#设计理念">设计理念</a> ·
-  <a href="#免责声明">免责声明</a>
+  <a href="#免责声明">免责声明</a> ·
+  <a href="#开源协议">开源协议</a>
 </p>
 
 <br />
@@ -120,6 +122,10 @@ petit list
 而且，显而易见，也来自《星布谷地》的英文名 *Petit Planet*。
 
 反正它本来也就只是个小工具嘛。
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。
 
 ---
 
