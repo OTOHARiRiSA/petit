@@ -43,7 +43,9 @@ pub struct AppConfig {
     pub ui_scale: f32,
     pub auto_start_mapping: bool,
     pub side_wheel_scroll: bool,
-    /// Last keymap TOML file loaded/saved in the GUI.
+    /// Whether to remember and auto-load `last_keymap_path` on launch.
+    pub remember_keymap_path: bool,
+    /// Last keymap TOML file loaded/saved when `remember_keymap_path` is enabled.
     pub last_keymap_path: Option<String>,
 }
 
@@ -55,12 +57,28 @@ impl Default for AppConfig {
             ui_scale: 1.0,
             auto_start_mapping: true,
             side_wheel_scroll: true,
+            remember_keymap_path: false,
             last_keymap_path: None,
         }
     }
 }
 
 impl AppConfig {
+    /// Resolve which keymap path to open on launch.
+    pub fn resolve_keymap_path(&self, cli_path: Option<PathBuf>) -> PathBuf {
+        cli_path
+            .or_else(|| {
+                if self.remember_keymap_path {
+                    self.last_keymap_path
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(PathBuf::from)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| PathBuf::from("config.toml"))
+    }
     /// Returns the OS-appropriate path for application preferences (`app.toml`).
     pub fn default_path() -> PathBuf {
         #[cfg(target_os = "windows")]
@@ -872,11 +890,16 @@ mod tests {
             ui_scale: 1.25,
             auto_start_mapping: false,
             side_wheel_scroll: true,
+            remember_keymap_path: true,
             last_keymap_path: Some("my_game.toml".to_string()),
         };
         let serialized = toml::to_string_pretty(&app).expect("serialize app config");
         let parsed: AppConfig = toml::from_str(&serialized).expect("parse app config");
         assert_eq!(app, parsed);
+        assert_eq!(
+            parsed.resolve_keymap_path(None),
+            PathBuf::from("my_game.toml")
+        );
     }
 
     #[test]

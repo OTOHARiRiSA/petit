@@ -4,6 +4,7 @@ mod gui;
 mod i18n;
 mod input;
 mod mapper;
+mod tui;
 
 use std::env;
 use std::fs;
@@ -20,6 +21,10 @@ use crate::mapper::Mapper;
 
 enum CliCommand {
     Gui {
+        config_path: Option<PathBuf>,
+        debug: bool,
+    },
+    Tui {
         config_path: Option<PathBuf>,
         debug: bool,
     },
@@ -40,6 +45,7 @@ fn parse_args() -> Result<CliCommand, String> {
     let mut config_path: Option<PathBuf> = None;
     let mut debug = false;
     let mut headless = false;
+    let mut use_tui = false;
     let mut init = false;
     let mut force = false;
     let mut list = false;
@@ -51,6 +57,7 @@ fn parse_args() -> Result<CliCommand, String> {
             "--list" => list = true,
             "--debug" => debug = true,
             "--headless" => headless = true,
+            "--tui" => use_tui = true,
             "--init" => init = true,
             "--force" => force = true,
             "-c" | "--config" => {
@@ -89,6 +96,8 @@ fn parse_args() -> Result<CliCommand, String> {
             config_path: path,
             debug,
         })
+    } else if use_tui {
+        Ok(CliCommand::Tui { config_path, debug })
     } else {
         Ok(CliCommand::Gui { config_path, debug })
     }
@@ -107,7 +116,8 @@ ARGS:
 
 OPTIONS:
     -c, --config <PATH> Specify TOML config file path
-    --headless          Run in CLI mode without opening the GUI settings window
+    --tui               Launch the terminal UI (ratatui + crossterm)
+    --headless          Run in CLI mode without opening the GUI or TUI
     --init              Write a default config template to CONFIG_PATH
     --force             Overwrite existing file when used with --init
     --list              List currently connected gamepads and exit
@@ -233,6 +243,7 @@ fn main() {
         Ok(CliCommand::Init { path, force }) => cmd_init(&path, force),
         Ok(CliCommand::List) => cmd_list(),
         Ok(CliCommand::Headless { config_path, debug }) => cmd_headless(config_path, debug),
+        Ok(CliCommand::Tui { config_path, debug }) => tui::run_tui(config_path, debug),
         Ok(CliCommand::Gui { config_path, debug }) => gui::run_gui(config_path, debug),
         Err(e) => Err(e),
     };

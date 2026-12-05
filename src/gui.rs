@@ -84,15 +84,7 @@ pub fn run_gui(cli_keymap_path: Option<PathBuf>, debug: bool) -> Result<(), Stri
     let (app_config, app_cfg_warn) = AppConfig::load_or_default(&app_config_path);
     let loc = app_config.language;
 
-    let keymap_path = cli_keymap_path
-        .or_else(|| {
-            app_config
-                .last_keymap_path
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .map(PathBuf::from)
-        })
-        .unwrap_or_else(|| PathBuf::from("config.toml"));
+    let keymap_path = app_config.resolve_keymap_path(cli_keymap_path);
 
     let path_display = keymap_path.display().to_string();
     let (mut raw_config, mut startup_notice) = if keymap_path.exists() {
@@ -486,8 +478,10 @@ impl PetitApp {
             }
             self.saved_raw = self.raw.clone();
             self.engine.reload_config(validated);
-            self.app_config.last_keymap_path = Some(path.to_string_lossy().to_string());
-            self.save_app_config();
+            if self.app_config.remember_keymap_path {
+                self.app_config.last_keymap_path = Some(path.to_string_lossy().to_string());
+                self.save_app_config();
+            }
             self.notice = Some(Notice {
                 kind: NoticeKind::Success,
                 text: t.notice_saved_applied(loc, &path.display().to_string()),
@@ -512,8 +506,10 @@ impl PetitApp {
                     self.raw = loaded.clone();
                     self.saved_raw = loaded;
                     self.engine.reload_config(validated);
-                    self.app_config.last_keymap_path = Some(path.to_string_lossy().to_string());
-                    self.save_app_config();
+                    if self.app_config.remember_keymap_path {
+                        self.app_config.last_keymap_path = Some(path.to_string_lossy().to_string());
+                        self.save_app_config();
+                    }
                     self.notice = Some(Notice {
                         kind: NoticeKind::Success,
                         text: t.notice_reloaded(loc, &path.display().to_string()),
@@ -1169,6 +1165,25 @@ impl PetitApp {
                                     &mut self.app_config.side_wheel_scroll,
                                     t.pref_side_wheel_desc,
                                 );
+                                ui.end_row();
+
+                                ui.label(t.pref_remember_path);
+                                if ui
+                                    .checkbox(
+                                        &mut self.app_config.remember_keymap_path,
+                                        t.pref_remember_path_desc,
+                                    )
+                                    .changed()
+                                {
+                                    if self.app_config.remember_keymap_path {
+                                        let p = self.config_path_text.trim();
+                                        if !p.is_empty() {
+                                            self.app_config.last_keymap_path = Some(p.to_string());
+                                        }
+                                    } else {
+                                        self.app_config.last_keymap_path = None;
+                                    }
+                                }
                                 ui.end_row();
 
                                 ui.label(t.pref_app_config_path);
