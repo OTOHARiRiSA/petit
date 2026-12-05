@@ -38,6 +38,7 @@ enum CliCommand {
         force: bool,
     },
     List,
+    Version,
     Help,
 }
 
@@ -47,18 +48,49 @@ fn parse_args() -> Result<CliCommand, String> {
     let mut debug = false;
     let mut headless = false;
     let mut use_tui = false;
+    let mut use_gui = false;
     let mut init = false;
     let mut force = false;
     let mut list = false;
 
     let mut i = 0;
+    if let Some(first) = args.first().map(String::as_str) {
+        match first {
+            "gui" => {
+                use_gui = true;
+                i = 1;
+            }
+            "tui" => {
+                use_tui = true;
+                i = 1;
+            }
+            "cli" | "run" | "headless" => {
+                headless = true;
+                i = 1;
+            }
+            "init" => {
+                init = true;
+                i = 1;
+            }
+            "list" => {
+                list = true;
+                i = 1;
+            }
+            "help" => return Ok(CliCommand::Help),
+            "version" => return Ok(CliCommand::Version),
+            _ => {}
+        }
+    }
+
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => return Ok(CliCommand::Help),
+            "-V" | "--version" => return Ok(CliCommand::Version),
             "--list" => list = true,
             "--debug" => debug = true,
             "--headless" => headless = true,
             "--tui" => use_tui = true,
+            "--gui" => use_gui = true,
             "--init" => init = true,
             "--force" => force = true,
             "-c" | "--config" => {
@@ -97,7 +129,7 @@ fn parse_args() -> Result<CliCommand, String> {
             config_path: path,
             debug,
         })
-    } else if use_tui {
+    } else if use_tui && !use_gui {
         Ok(CliCommand::Tui { config_path, debug })
     } else {
         Ok(CliCommand::Gui { config_path, debug })
@@ -107,23 +139,26 @@ fn parse_args() -> Result<CliCommand, String> {
 fn print_help() {
     println!(
         "\
-petit - Gamepad to Keyboard & Mouse Mapper (TOML configured)
+petit {} - A little controller-first utility for your desktop
 
 USAGE:
-    petit [OPTIONS] [CONFIG_PATH]
+    petit [COMMAND] [OPTIONS] [CONFIG_PATH]
 
-ARGS:
-    [CONFIG_PATH]       Path to TOML config file (default: config.toml)
+COMMANDS:
+    gui [CONFIG_PATH]       Launch the graphical interface (default)
+    tui [CONFIG_PATH]       Launch the terminal interface (ratatui + crossterm)
+    cli [CONFIG_PATH]       Run headless in CLI mode (alias: run)
+    init [CONFIG_PATH]      Write a default config.toml template
+    list                    List currently connected gamepads and exit
+    help                    Print this help message
 
 OPTIONS:
-    -c, --config <PATH> Specify TOML config file path
-    --tui               Launch the terminal UI (ratatui + crossterm)
-    --headless          Run in CLI mode without opening the GUI or TUI
-    --init              Write a default config template to CONFIG_PATH
-    --force             Overwrite existing file when used with --init
-    --list              List currently connected gamepads and exit
-    --debug             Log all incoming gamepad events to stdout
-    -h, --help          Print this help message"
+    -c, --config <PATH>     Specify TOML config file path
+    --force                 Overwrite existing file when used with init
+    --debug                 Log all incoming gamepad events to stdout
+    -V, --version           Print version information
+    -h, --help              Print this help message",
+        env!("CARGO_PKG_VERSION")
     );
 }
 
@@ -239,6 +274,10 @@ fn main() {
     let result = match parse_args() {
         Ok(CliCommand::Help) => {
             print_help();
+            Ok(())
+        }
+        Ok(CliCommand::Version) => {
+            println!("petit {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         Ok(CliCommand::Init { path, force }) => cmd_init(&path, force),
